@@ -737,7 +737,19 @@ if (isset($_GET['folder'])) {
         #terminal-command[aria-disabled="true"] { opacity: .55; }
         #file-status { margin-top: 0; }
         #file-name { overflow-wrap: anywhere; }
-        #file-editor { width: 100%; box-sizing: border-box; min-height: 65vh; padding: .75rem; font: 1rem monospace; }
+        .code-editor { position: relative; }
+        #file-editor, #code-colors { box-sizing: border-box; padding: .75rem; font: 1rem/1.5 Consolas, "Courier New", monospace; tab-size: 4; letter-spacing: normal; white-space: pre; }
+        #file-editor { position: relative; display: block; width: 100%; min-height: 65vh; margin: 0; resize: vertical; border: 1px solid #a8b0bb; color: #20242a; background: #fff; }
+        #code-color-layer { position: absolute; inset: 1px; overflow: hidden; pointer-events: none; background: #fff; }
+        #code-colors { margin: 0; width: max-content; min-width: 100%; }
+        #file-editor.is-colored { color: transparent; caret-color: #20242a; background: transparent; }
+        #file-editor.is-colored::selection { color: transparent; background: #397be04a; }
+        .code-comment { color: #5a6776; }
+        .code-string { color: #08744b; }
+        .code-number { color: #9e431c; }
+        .code-keyword { color: #7734a1; }
+        .code-variable { color: #1458a5; }
+        .code-tag { color: #a12950; }
         #file-preview img, #file-preview video { display: block; max-width: 100%; max-height: 75vh; }
         #file-preview audio { display: block; max-width: 100%; }
         [hidden] { display: none !important; }
@@ -793,7 +805,10 @@ if (isset($_GET['folder'])) {
             <div class="editor-content">
                 <p id="file-status" role="status" hidden></p>
                 <p id="upload-status" role="status" hidden></p>
-                <textarea id="file-editor" aria-label="Faylın məzmunu" spellcheck="false" wrap="off" hidden></textarea>
+                <div class="code-editor">
+                    <div id="code-color-layer" aria-hidden="true" hidden><pre id="code-colors"></pre></div>
+                    <textarea id="file-editor" aria-label="Faylın məzmunu" spellcheck="false" wrap="off" hidden></textarea>
+                </div>
                 <div id="file-preview"></div>
             </div>
             <div class="panel-divider" id="terminal-divider" role="separator" aria-label="Terminalın hündürlüyü" aria-controls="terminal-panel" aria-orientation="horizontal" tabindex="0"></div>
@@ -834,6 +849,8 @@ if (isset($_GET['folder'])) {
         const fileName = document.getElementById('file-name');
         const fileStatus = document.getElementById('file-status');
         const fileEditor = document.getElementById('file-editor');
+        const colorLayer = document.getElementById('code-color-layer');
+        const codeColors = document.getElementById('code-colors');
         const filePreview = document.getElementById('file-preview');
         const saveFile = document.getElementById('save-file');
         const csrf = <?= json_encode($csrf) ?>;
@@ -1209,6 +1226,7 @@ if (isset($_GET['folder'])) {
                     ++fileRequest;
                     activePath = openedFile = null;
                     fileName.hidden = fileEditor.hidden = saveFile.hidden = true;
+                    hideCodeColors();
                     filePreview.replaceChildren();
                     fileStatusText('');
                 }
@@ -1238,11 +1256,109 @@ if (isset($_GET['folder'])) {
         }
 
         let activePath = null;
+
+        const colorRules = {
+            comment: /\/\*[\s\S]*?(?:\*\/|$)|\/\/[^\n]*/.source,
+            blockComment: /\/\*[\s\S]*?(?:\*\/|$)/.source,
+            markupComment: /<!--[\s\S]*?(?:-->|$)/.source,
+            string: /"(?:\\[\s\S]|[^"\\])*"?|'(?:\\[\s\S]|[^'\\])*'?/.source,
+            template: /\x60(?:\\[\s\S]|[^\x60\\])*\x60?/.source,
+            tag: /<\?(?:php|=)?|\?>|<!doctype\b|<\/?[a-z][\w:-]*(?=\s|\/?>)|\/?>/.source,
+            attribute: /[a-z_:][\w:.-]*(?=\s*=)/.source,
+            phpVariable: /\$[a-z_]\w*/.source,
+            number: /\b(?:0x[\da-f]+|0b[01]+|\d+(?:\.\d+)?(?:e[+-]?\d+)?)\b/.source,
+            color: /#[\da-f]{3,8}\b/.source,
+            cssProperty: /(?:--)?[a-z][\w-]*(?=\s*:)|@[a-z][\w-]*/.source,
+            phpKeyword: /\b(?:abstract|array|as|break|case|catch|class|const|continue|declare|default|do|echo|else|elseif|empty|enum|exit|extends|false|final|finally|fn|for|foreach|function|global|if|implements|include|include_once|instanceof|interface|isset|match|namespace|new|null|private|protected|public|readonly|require|require_once|return|self|static|switch|throw|trait|true|try|use|var|while|yield)\b/.source,
+            jsKeyword: /\b(?:async|await|break|case|catch|class|const|continue|debugger|default|delete|do|else|export|extends|false|finally|for|function|if|import|in|instanceof|let|new|null|of|return|static|super|switch|this|throw|true|try|typeof|undefined|var|void|while|yield)\b/.source,
+            jsonKeyword: /\b(?:true|false|null)\b/.source
+        };
+
+        function tokenPattern(parts, insensitive = false) {
+            return new RegExp(parts.map(([type, rules]) =>
+                '(?<' + type + '>' + rules.map(rule => colorRules[rule]).join('|') + ')'
+            ).join('|'), insensitive ? 'gi' : 'g');
+        }
+
+        const markupTokens = tokenPattern([
+            ['comment', ['markupComment']], ['string', ['string']],
+            ['tag', ['tag']], ['variable', ['attribute']]
+        ], true);
+        const scriptTokens = tokenPattern([
+            ['comment', ['comment']], ['string', ['string', 'template']],
+            ['number', ['number']], ['keyword', ['jsKeyword']]
+        ]);
+        const languageTokens = {
+            php: tokenPattern([
+                ['comment', ['comment', 'markupComment']], ['string', ['string', 'template']],
+                ['tag', ['tag']], ['variable', ['phpVariable']], ['number', ['number']],
+                ['keyword', ['phpKeyword']]
+            ], true),
+            html: markupTokens,
+            htm: markupTokens,
+            xml: markupTokens,
+            js: scriptTokens,
+            mjs: scriptTokens,
+            cjs: scriptTokens,
+            css: tokenPattern([
+                ['comment', ['blockComment']], ['string', ['string']], ['variable', ['cssProperty']],
+                ['number', ['color', 'number']]
+            ], true),
+            json: tokenPattern([
+                ['string', ['string']], ['number', ['number']], ['keyword', ['jsonKeyword']]
+            ])
+        };
+        let colorFrame = 0;
+
+        function syncCodeScroll() {
+            codeColors.style.transform = 'translate(' + -fileEditor.scrollLeft + 'px,' + -fileEditor.scrollTop + 'px)';
+        }
+
+        function hideCodeColors() {
+            colorLayer.hidden = true;
+            fileEditor.classList.remove('is-colored');
+            codeColors.replaceChildren();
+        }
+
+        function scheduleCodeColors() {
+            cancelAnimationFrame(colorFrame);
+            colorFrame = requestAnimationFrame(() => {
+                const extension = activePath?.split('/').pop().split('.').pop().toLowerCase();
+                const pattern = Object.hasOwn(languageTokens, extension) ? languageTokens[extension] : null;
+                const source = fileEditor.value;
+                if (fileEditor.hidden || !pattern || source.length > 250000) {
+                    hideCodeColors();
+                    return;
+                }
+
+                const colorContent = document.createDocumentFragment();
+                let cursor = 0;
+                pattern.lastIndex = 0;
+                for (const token of source.matchAll(pattern)) {
+                    if (token.index > cursor) colorContent.append(source.slice(cursor, token.index));
+                    const type = Object.keys(token.groups).find(key => token.groups[key] !== undefined);
+                    const span = document.createElement('span');
+                    span.className = 'code-' + type;
+                    span.textContent = token[0];
+                    colorContent.append(span);
+                    cursor = token.index + token[0].length;
+                }
+                colorContent.append(source.slice(cursor) + '\n');
+                codeColors.replaceChildren(colorContent);
+                colorLayer.hidden = false;
+                fileEditor.classList.add('is-colored');
+                syncCodeScroll();
+            });
+        }
+
+        fileEditor.addEventListener('scroll', syncCodeScroll);
+
         function showFileName(path) {
             activePath = path;
             fileName.textContent = path.split('/').pop();
             fileName.title = rootPath + path;
             fileName.hidden = false;
+            scheduleCodeColors();
         }
 
         async function openFile(path, fromFileOperation = false) {
@@ -1254,6 +1370,7 @@ if (isset($_GET['folder'])) {
             openedFile = null;
             showFileName(path);
             fileEditor.hidden = true;
+            hideCodeColors();
             saveFile.hidden = true;
             filePreview.replaceChildren();
             fileStatusText('Fayl açılır…');
@@ -1276,6 +1393,7 @@ if (isset($_GET['folder'])) {
                     fileEditor.hidden = false;
                     saveFile.hidden = false;
                     saveFile.disabled = true;
+                    scheduleCodeColors();
                     fileEditor.focus();
                     return;
                 }
@@ -1295,6 +1413,7 @@ if (isset($_GET['folder'])) {
 
         fileEditor.addEventListener('input', () => {
             if (openedFile) saveFile.disabled = openedFile.saving || fileEditor.value === openedFile.saved;
+            scheduleCodeColors();
         });
 
         document.addEventListener('keydown', event => {
