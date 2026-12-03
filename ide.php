@@ -1,6 +1,59 @@
 <?php
 const USERNAME = 'admin';
 const PASSWORD = 'ide-local-2026';
+const REMEMBER_COOKIE = 'ide_remember';
+const REMEMBER_KEY = 'b56dfaac54676bcedf41c9af3617d8d66303267a8f0207977eaefd93c8473f7d';
+
+function rememberCookieOptions(int $expires): array
+{
+    return [
+        'expires' => $expires,
+        'path' => $_SERVER['SCRIPT_NAME'] ?? '/ide.php',
+        'secure' => in_array(strtolower($_SERVER['HTTPS'] ?? ''), ['on', '1'], true),
+        'httponly' => true,
+        'samesite' => 'Strict',
+    ];
+}
+
+function readRememberedLogin(): ?array
+{
+    $cookie = $_COOKIE[REMEMBER_COOKIE] ?? null;
+    if (!is_string($cookie) || strlen($cookie) > 4096 || !function_exists('openssl_decrypt')) {
+        return null;
+    }
+
+    $bytes = base64_decode($cookie, true);
+    if ($bytes === false || strlen($bytes) <= 28) {
+        return null;
+    }
+    $clear = openssl_decrypt(substr($bytes, 28), 'aes-256-gcm', hex2bin(REMEMBER_KEY), OPENSSL_RAW_DATA,
+        substr($bytes, 0, 12), substr($bytes, 12, 16));
+    if ($clear === false) {
+        return null;
+    }
+    $data = json_decode($clear, true);
+    if (!is_array($data) || !is_int($data['expires'] ?? null) || $data['expires'] <= time()
+        || !is_string($data['username'] ?? null) || !is_string($data['password'] ?? null)
+        || !hash_equals(USERNAME, $data['username']) || !hash_equals(PASSWORD, $data['password'])) {
+        return null;
+    }
+    return $data;
+}
+
+function saveRememberedLogin(string $username, string $password): void
+{
+    if (!function_exists('openssl_encrypt')) {
+        return;
+    }
+    $expires = strtotime('+10 years');
+    $iv = random_bytes(12);
+    $tag = '';
+    $data = json_encode(['username' => $username, 'password' => $password, 'expires' => $expires]);
+    $encrypted = openssl_encrypt($data, 'aes-256-gcm', hex2bin(REMEMBER_KEY), OPENSSL_RAW_DATA, $iv, $tag);
+    if ($encrypted !== false) {
+        setcookie(REMEMBER_COOKIE, base64_encode($iv . $tag . $encrypted), rememberCookieOptions($expires));
+    }
+}
 
 session_start([
     'use_strict_mode' => 1,
@@ -11,6 +64,10 @@ session_start([
 header('Cache-Control: no-store');
 $error = '';
 $_SESSION['csrf'] ??= bin2hex(random_bytes(32));
+$rememberedLogin = empty($_SESSION['authenticated']) ? readRememberedLogin() : null;
+$rememberSelected = $_SERVER['REQUEST_METHOD'] === 'POST'
+    ? ($_POST['remember'] ?? '') === '1'
+    : $rememberedLogin !== null;
 
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     $csrf = $_POST['csrf'] ?? '';
@@ -30,9 +87,18 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     if ($action === 'login') {
         $username = $_POST['username'] ?? '';
         $password = $_POST['password'] ?? '';
+        if ($rememberSelected && $password === '' && $rememberedLogin !== null
+            && is_string($username) && hash_equals($rememberedLogin['username'], $username)) {
+            $password = $rememberedLogin['password'];
+        }
 
         if (is_string($username) && is_string($password)
             && hash_equals(USERNAME, $username) && hash_equals(PASSWORD, $password)) {
+            if ($rememberSelected) {
+                saveRememberedLogin($username, $password);
+            } elseif (isset($_COOKIE[REMEMBER_COOKIE])) {
+                setcookie(REMEMBER_COOKIE, '', rememberCookieOptions(time() - 3600));
+            }
             session_regenerate_id(true);
             $_SESSION['authenticated'] = true;
             $_SESSION['csrf'] = bin2hex(random_bytes(32));
@@ -726,6 +792,9 @@ function ideIcon(string $name): string
         main h1 { margin: 0 0 1.35rem; font-size: 1.8rem; letter-spacing: -.03em; }
         main label { display: block; margin-bottom: 1rem; color: var(--muted); font-weight: 600; }
         main input { display: block; box-sizing: border-box; width: 100%; margin-top: .35rem; padding: .7rem .8rem; border: 1px solid var(--line); border-radius: .45rem; background: var(--canvas); color: var(--text); }
+        main .remember-option { display: flex; align-items: center; gap: .55rem; width: fit-content; cursor: pointer; }
+        main .remember-option input { width: 1rem; height: 1rem; margin: 0; padding: 0; accent-color: var(--accent); }
+        #remembered-password-hint { display: block; margin-top: .3rem; color: var(--accent); font-size: .8rem; font-weight: 400; }
         main button { justify-content: center; width: 100%; margin-top: .35rem; }
 
         .ide-shell { display: flex; flex-direction: column; height: 100vh; height: 100dvh; }
@@ -1719,22 +1788,55 @@ function ideIcon(string $name): string
         showFolder(initialFolder);
     </script>
 <?php else: ?>
+    <?php $showRememberedPassword = $rememberSelected && $rememberedLogin !== null; ?>
     <main>
         <h1>Giriş</h1>
-        <?php if ($error !== ''): ?>
-            <p role="alert"><?= htmlspecialchars($error, ENT_QUOTES, 'UTF-8') ?></p>
-        <?php endif; ?>
-        <form method="post" action="ide.php">
+        <p id="login-error" role="alert"<?= $error === '' ? ' hidden' : '' ?>><?= htmlspecialchars($error, ENT_QUOTES, 'UTF-8') ?></p>
+        <form id="login-form" method="post" action="ide.php" autocomplete="on">
             <input type="hidden" name="csrf" value="<?= $csrf ?>">
             <label>İstifadəçi adı
-                <input name="username" autocomplete="username" required>
+                <input name="username" autocomplete="username" value="<?= htmlspecialchars($rememberedLogin['username'] ?? '', ENT_QUOTES, 'UTF-8') ?>" required>
             </label>
             <label>Şifrə
-                <input type="password" name="password" autocomplete="current-password" required>
+                <input type="password" name="password" aria-describedby="remembered-password-hint"
+                    autocomplete="<?= $showRememberedPassword ? 'off' : 'current-password' ?>"
+                    value="<?= $showRememberedPassword ? htmlspecialchars($rememberedLogin['password'], ENT_QUOTES, 'UTF-8') : '' ?>" required>
+                <span id="remembered-password-hint"<?= $showRememberedPassword ? '' : ' hidden' ?>>Şifrə yadda saxlanıb.</span>
             </label>
-            <button class="icon-button" type="submit" name="action" value="login"><?= ideIcon('login') ?>Daxil ol</button>
+            <label class="remember-option">
+                <input type="checkbox" name="remember" value="1"<?= $rememberSelected ? ' checked' : '' ?>>
+                Məni xatırla
+            </label>
+            <input type="hidden" name="action" value="login">
+            <button class="icon-button" type="submit"><?= ideIcon('login') ?>Daxil ol</button>
         </form>
     </main>
+    <script>
+        const loginForm = document.getElementById('login-form');
+        const rememberedUsername = <?= json_encode($rememberedLogin['username'] ?? null, JSON_HEX_TAG | JSON_INVALID_UTF8_SUBSTITUTE) ?>;
+        const rememberedPasswordHint = document.getElementById('remembered-password-hint');
+        const passwordField = loginForm.elements.password;
+        function updatePasswordField() {
+            const useRemembered = rememberedUsername !== null && loginForm.elements.remember.checked
+                && loginForm.elements.username.value === rememberedUsername && passwordField.defaultValue !== '';
+            if (useRemembered && passwordField.value === '') {
+                passwordField.value = passwordField.defaultValue;
+            } elseif (!useRemembered && passwordField.value === passwordField.defaultValue) {
+                passwordField.value = '';
+            }
+            passwordField.autocomplete = useRemembered ? 'off' : 'current-password';
+            rememberedPasswordHint.hidden = !useRemembered;
+        }
+        loginForm.elements.remember.addEventListener('change', updatePasswordField);
+        loginForm.elements.username.addEventListener('input', updatePasswordField);
+        updatePasswordField();
+        loginForm.addEventListener('submit', () => {
+            const remember = loginForm.elements.remember.checked;
+            loginForm.autocomplete = remember ? 'on' : 'off';
+            loginForm.elements.username.autocomplete = remember ? 'username' : 'off';
+            loginForm.elements.password.autocomplete = remember && rememberedPasswordHint.hidden ? 'current-password' : 'off';
+        });
+    </script>
 <?php endif; ?>
 </body>
 </html>
