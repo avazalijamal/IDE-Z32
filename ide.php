@@ -1027,7 +1027,7 @@ function ideIcon(string $name): string
 <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
-    <title><?= $loggedIn ? 'IDE səhifəsi' : 'Giriş' ?></title>
+    <title><?= $loggedIn ? 'IDE Z32' : 'Giriş' ?></title>
     <style>
         :root {
             color-scheme: dark;
@@ -1261,7 +1261,7 @@ function ideIcon(string $name): string
 <?php elseif ($loggedIn): ?>
 <div class="ide-shell">
     <header class="ide-header">
-        <h1>IDE səhifəsi</h1>
+        <h1>IDE Z32</h1>
         <form method="post" action="<?= $pageUrl ?>">
             <input type="hidden" name="csrf" value="<?= $csrf ?>">
             <button class="icon-button" type="submit" name="action" value="logout"><?= ideIcon('logout') ?>Çıxış et</button>
