@@ -1,6 +1,8 @@
 <?php
 const USERNAME = 'admin';
 const PASSWORD = 'ide-local-2026';
+const PASSWORD_RESET_EMAIL = 'avazalijamal@gmail.com';
+const PASSWORD_RESET_FROM = '';
 const REMEMBER_COOKIE = 'ide_remember';
 const REMEMBER_KEY = 'b56dfaac54676bcedf41c9af3617d8d66303267a8f0207977eaefd93c8473f7d';
 
@@ -55,6 +57,126 @@ function saveRememberedLogin(string $username, string $password): void
     }
 }
 
+function passwordVersion(): string
+{
+    return hash_hmac('sha256', PASSWORD, REMEMBER_KEY);
+}
+
+function sendPasswordResetEmail(string $subject, string $body): bool
+{
+    if (!filter_var(PASSWORD_RESET_EMAIL, FILTER_VALIDATE_EMAIL)) {
+        error_log('IDE password reset: PASSWORD_RESET_EMAIL is missing or invalid.');
+        return false;
+    }
+    if (!function_exists('mail')) {
+        error_log('IDE password reset: PHP mail() is unavailable.');
+        return false;
+    }
+    $host = $_SERVER['HTTP_HOST'] ?? '';
+    if (!preg_match('/^[a-z0-9][a-z0-9.-]*(?::[0-9]{1,5})?$/iD', $host)) {
+        $host = 'IDE';
+    }
+    $headers = [
+        'MIME-Version' => '1.0',
+        'Content-Type' => 'text/plain; charset=UTF-8',
+        'Content-Transfer-Encoding' => '8bit',
+    ];
+    $sender = PASSWORD_RESET_FROM !== '' ? PASSWORD_RESET_FROM : (string) ini_get('sendmail_from');
+    if ($sender === '' && filter_var($_SERVER['SERVER_ADMIN'] ?? '', FILTER_VALIDATE_EMAIL)) {
+        $sender = $_SERVER['SERVER_ADMIN'];
+    }
+    if ($sender !== '') {
+        if (!filter_var($sender, FILTER_VALIDATE_EMAIL)) {
+            error_log('IDE password reset: the configured sender address is invalid.');
+            return false;
+        }
+        $headers['From'] = $sender;
+    }
+
+    set_error_handler(static function (int $severity, string $message): bool {
+        error_log('IDE password reset: ' . $message);
+        return true;
+    }, E_WARNING);
+    try {
+        $accepted = mail(PASSWORD_RESET_EMAIL, $subject, "IDE: $host\r\n\r\n" . $body, $headers);
+        if (!$accepted) {
+            error_log('IDE password reset: the configured mail transport did not accept the message.');
+        }
+        return $accepted;
+    } finally {
+        restore_error_handler();
+    }
+}
+
+function replacePasswordAndNotify(string $newPassword): bool
+{
+    $file = __FILE__;
+    $lockPath = sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'ide-reset-' . hash_hmac('sha256', $file, REMEMBER_KEY) . '.lock';
+    $lock = @fopen($lockPath, 'c+b');
+    if ($lock === false) return false;
+    $temporary = null;
+    try {
+        if (!flock($lock, LOCK_EX)) return false;
+        $original = @file_get_contents($file);
+        $currentLine = 'const PASSWORD = ' . var_export(PASSWORD, true) . ';';
+        $pattern = '/^' . preg_quote($currentLine, '/') . '(?=\r?$)/m';
+        if ($original === false || preg_match_all($pattern, $original) !== 1) {
+            return false;
+        }
+        $updated = preg_replace_callback($pattern,
+            static fn() => 'const PASSWORD = ' . var_export($newPassword, true) . ';', $original, 1);
+        if ($updated === null) return false;
+        $temporary = __DIR__ . DIRECTORY_SEPARATOR . '.ide-reset-' . bin2hex(random_bytes(16)) . '.php';
+        $staged = @fopen($temporary, 'xb');
+        if ($staged === false) {
+            $temporary = null;
+            return false;
+        }
+        $written = fwrite($staged, $updated);
+        $closed = fclose($staged);
+        if ($written !== strlen($updated) || !$closed) {
+            return false;
+        }
+        if (DIRECTORY_SEPARATOR !== '\\' && !@chmod($temporary, fileperms($file) & 0777)) {
+            return false;
+        }
+        if (!sendPasswordResetEmail('IDE password reset', "Yeni şifrə: $newPassword\r\n")) {
+            return false;
+        }
+        if (@file_get_contents($file) !== $original) {
+            return false;
+        }
+        if (!@rename($temporary, $file)) {
+            if (DIRECTORY_SEPARATOR !== '\\') return false;
+            $writable = @fopen($file, 'r+b');
+            if ($writable === false) return false;
+            try {
+                if (!flock($writable, LOCK_EX) || stream_get_contents($writable) !== $original) {
+                    return false;
+                }
+                rewind($writable);
+                if (fwrite($writable, $updated) !== strlen($updated)
+                    || !ftruncate($writable, strlen($updated)) || !fflush($writable)) {
+                    rewind($writable);
+                    fwrite($writable, $original);
+                    ftruncate($writable, strlen($original));
+                    fflush($writable);
+                    return false;
+                }
+            } finally {
+                fclose($writable);
+            }
+        }
+        if (function_exists('opcache_invalidate')) {
+            opcache_invalidate($file, true);
+        }
+        return true;
+    } finally {
+        if (is_string($temporary) && file_exists($temporary)) @unlink($temporary);
+        fclose($lock);
+    }
+}
+
 session_start([
     'use_strict_mode' => 1,
     'cookie_httponly' => true,
@@ -64,6 +186,15 @@ session_start([
 header('Cache-Control: no-store');
 $error = '';
 $_SESSION['csrf'] ??= bin2hex(random_bytes(32));
+if (!empty($_SESSION['authenticated']) && !hash_equals(passwordVersion(), $_SESSION['auth_version'] ?? '')) {
+    unset($_SESSION['authenticated'], $_SESSION['auth_version']);
+}
+$resetPage = ($_GET['rst'] ?? '') === 'resetpassword';
+if ($resetPage) {
+    header('X-Robots-Tag: noindex, nofollow');
+    header('Referrer-Policy: no-referrer');
+}
+$resetMessage = '';
 $rememberedLogin = empty($_SESSION['authenticated']) ? readRememberedLogin() : null;
 $rememberSelected = $_SERVER['REQUEST_METHOD'] === 'POST'
     ? ($_POST['remember'] ?? '') === '1'
@@ -77,6 +208,71 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     }
 
     $action = $_POST['action'] ?? '';
+    if ($resetPage && $action === 'send-reset-code') {
+        $reset = $_SESSION['password_reset'] ?? [];
+        if (($reset['sent'] ?? 0) > time() - 60) {
+            $resetMessage = 'Yeni kod istəmək üçün bir dəqiqə gözləyin.';
+        } else {
+            $code = (string) random_int(10000000, 99999999);
+            if (sendPasswordResetEmail('IDE password reset code', "Bərpa kodu: $code\r\nKod 15 dəqiqə etibarlıdır.\r\n")) {
+                unset($_SESSION['password_reset_verified']);
+                $_SESSION['password_reset'] = [
+                    'hash' => hash_hmac('sha256', $code, REMEMBER_KEY),
+                    'version' => passwordVersion(),
+                    'sent' => time(),
+                    'attempts' => 0,
+                ];
+                $resetMessage = 'Bərpa kodu poçt serverinə ötürüldü.';
+            } else {
+                $error = 'Bərpa kodunu göndərmək mümkün olmadı. E-poçt ünvanını və serverin poçt ayarlarını yoxlayın.';
+            }
+        }
+    }
+    if ($resetPage && $action === 'confirm-reset') {
+        $reset = $_SESSION['password_reset'] ?? [];
+        $code = $_POST['reset_code'] ?? '';
+        if (($reset['sent'] ?? 0) <= time() - 900 || ($reset['version'] ?? '') !== passwordVersion()
+            || ($reset['attempts'] ?? 0) >= 5) {
+            unset($_SESSION['password_reset']);
+            $error = 'Bərpa kodunun müddəti bitib və ya cəhd həddi dolub. Yeni kod istəyin.';
+        } elseif (!is_string($code) || !preg_match('/^[0-9]{8}$/D', $code)
+            || !hash_equals($reset['hash'], hash_hmac('sha256', $code, REMEMBER_KEY))) {
+            $_SESSION['password_reset']['attempts']++;
+            $error = 'Bərpa kodu yanlışdır.';
+        } else {
+            unset($_SESSION['password_reset']);
+            $_SESSION['password_reset_verified'] = [
+                'version' => passwordVersion(),
+                'expires' => time() + 900,
+            ];
+            $resetMessage = 'Kod təsdiqləndi. Yeni şifrənizi yazın.';
+        }
+    }
+    if ($resetPage && $action === 'save-reset-password') {
+        $verified = $_SESSION['password_reset_verified'] ?? [];
+        $newPassword = $_POST['new_password'] ?? null;
+        $confirmation = $_POST['confirm_password'] ?? null;
+        if (($verified['expires'] ?? 0) <= time() || ($verified['version'] ?? '') !== passwordVersion()) {
+            unset($_SESSION['password_reset_verified']);
+            $error = 'Bərpa icazəsinin müddəti bitib. Yeni kod istəyin.';
+        } elseif (!is_string($newPassword) || $newPassword === '' || strlen($newPassword) > 256
+            || preg_match('/[\x00-\x1f\x7f]/', $newPassword) || !preg_match('//u', $newPassword)) {
+            $error = 'Boş olmayan və ən çox 256 baytlıq şifrə yazın.';
+        } elseif (!is_string($confirmation) || !hash_equals($newPassword, $confirmation)) {
+            $error = 'Yazdığınız şifrələr eyni deyil.';
+        } elseif (hash_equals(PASSWORD, $newPassword)) {
+            $error = 'Cari şifrədən fərqli şifrə yazın.';
+        } else {
+            if (replacePasswordAndNotify($newPassword)) {
+                $_SESSION = ['csrf' => bin2hex(random_bytes(32))];
+                session_regenerate_id(true);
+                setcookie(REMEMBER_COOKIE, '', rememberCookieOptions(time() - 3600));
+                $resetMessage = 'Yeni şifrə poçt serverinə ötürüldü.';
+            } else {
+                $error = 'Şifrə yenilənmədi. Poçt göndərişini və ide.php üçün yazma icazəsini yoxlayın.';
+            }
+        }
+    }
     if ($action === 'logout') {
         $_SESSION = [];
         session_regenerate_id(true);
@@ -101,6 +297,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             }
             session_regenerate_id(true);
             $_SESSION['authenticated'] = true;
+            $_SESSION['auth_version'] = passwordVersion();
             $_SESSION['csrf'] = bin2hex(random_bytes(32));
             header('Location: ide.php', true, 303);
             exit;
@@ -796,6 +993,9 @@ function ideIcon(string $name): string
         main .remember-option input { width: 1rem; height: 1rem; margin: 0; padding: 0; accent-color: var(--accent); }
         #remembered-password-hint { display: block; margin-top: .3rem; color: var(--accent); font-size: .8rem; font-weight: 400; }
         main button { justify-content: center; width: 100%; margin-top: .35rem; }
+        main a { color: var(--accent); }
+        .reset-link { margin: .85rem 0 0; }
+        .reset-form + .reset-form { margin-top: 1rem; }
 
         .ide-shell { display: flex; flex-direction: column; height: 100vh; height: 100dvh; }
         .ide-header { flex: none; display: flex; justify-content: space-between; align-items: center; min-height: 3.1rem; padding: .45rem 1rem; background: var(--bar); border-bottom: 1px solid var(--line); }
@@ -949,7 +1149,39 @@ function ideIcon(string $name): string
     <symbol id="icon-login" viewBox="0 0 24 24"><path d="M12 4h7a1 1 0 0 1 1 1v14a1 1 0 0 1-1 1h-7M3 12h12m-4-4 4 4-4 4"/></symbol>
     <symbol id="icon-logout" viewBox="0 0 24 24"><path d="M12 4H5a1 1 0 0 0-1 1v14a1 1 0 0 0 1 1h7m-3-8h12m-4-4 4 4-4 4"/></symbol>
 </svg>
-<?php if ($loggedIn): ?>
+<?php if ($resetPage): ?>
+    <main>
+        <h1>Şifrəni bərpa et</h1>
+        <?php if ($error !== ''): ?><p role="alert"><?= htmlspecialchars($error, ENT_QUOTES, 'UTF-8') ?></p><?php endif; ?>
+        <?php if ($resetMessage !== ''): ?><p role="status"><?= htmlspecialchars($resetMessage, ENT_QUOTES, 'UTF-8') ?></p><?php endif; ?>
+        <?php if (($_SESSION['password_reset_verified']['expires'] ?? 0) > time()
+            && ($_SESSION['password_reset_verified']['version'] ?? '') === passwordVersion()): ?>
+            <form class="reset-form" method="post" action="ide.php?rst=resetpassword">
+                <input type="hidden" name="csrf" value="<?= $csrf ?>">
+                <label>Yeni şifrə
+                    <input type="password" name="new_password" autocomplete="new-password" maxlength="256" required>
+                </label>
+                <label>Yeni şifrəni təkrar yaz
+                    <input type="password" name="confirm_password" autocomplete="new-password" maxlength="256" required>
+                </label>
+                <button class="icon-button" type="submit" name="action" value="save-reset-password">Şifrəni yenilə</button>
+            </form>
+        <?php elseif (isset($_SESSION['password_reset'])): ?>
+            <form class="reset-form" method="post" action="ide.php?rst=resetpassword">
+                <input type="hidden" name="csrf" value="<?= $csrf ?>">
+                <label>Bərpa kodu
+                    <input name="reset_code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{8}" maxlength="8" required>
+                </label>
+                <button class="icon-button" type="submit" name="action" value="confirm-reset">Kodu təsdiqlə</button>
+            </form>
+        <?php endif; ?>
+        <form class="reset-form" method="post" action="ide.php?rst=resetpassword">
+            <input type="hidden" name="csrf" value="<?= $csrf ?>">
+            <button class="icon-button" type="submit" name="action" value="send-reset-code">Bərpa kodunu göndər</button>
+        </form>
+        <p class="reset-link"><a href="ide.php">Girişə qayıt</a></p>
+    </main>
+<?php elseif ($loggedIn): ?>
 <div class="ide-shell">
     <header class="ide-header">
         <h1>IDE səhifəsi</h1>
