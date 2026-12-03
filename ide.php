@@ -108,7 +108,7 @@ function sendPasswordResetEmail(string $subject, string $body): bool
     }
 }
 
-function replacePasswordAndNotify(string $newPassword): bool
+function replaceLoginAndNotify(string $newUsername, string $newPassword): bool
 {
     $file = __FILE__;
     $lockPath = sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'ide-reset-' . hash_hmac('sha256', $file, REMEMBER_KEY) . '.lock';
@@ -118,14 +118,16 @@ function replacePasswordAndNotify(string $newPassword): bool
     try {
         if (!flock($lock, LOCK_EX)) return false;
         $original = @file_get_contents($file);
-        $currentLine = 'const PASSWORD = ' . var_export(PASSWORD, true) . ';';
-        $pattern = '/^' . preg_quote($currentLine, '/') . '(?=\r?$)/m';
-        if ($original === false || preg_match_all($pattern, $original) !== 1) {
-            return false;
+        if ($original === false) return false;
+        $updated = $original;
+        foreach (['USERNAME' => [USERNAME, $newUsername], 'PASSWORD' => [PASSWORD, $newPassword]] as $name => [$current, $replacement]) {
+            $currentLine = "const $name = " . var_export($current, true) . ';';
+            $pattern = '/^' . preg_quote($currentLine, '/') . '(?=\r?$)/m';
+            if (preg_match_all($pattern, $updated) !== 1) return false;
+            $updated = preg_replace_callback($pattern,
+                static fn() => "const $name = " . var_export($replacement, true) . ';', $updated, 1);
+            if ($updated === null) return false;
         }
-        $updated = preg_replace_callback($pattern,
-            static fn() => 'const PASSWORD = ' . var_export($newPassword, true) . ';', $original, 1);
-        if ($updated === null) return false;
         $temporary = __DIR__ . DIRECTORY_SEPARATOR . '.ide-reset-' . bin2hex(random_bytes(16)) . '.php';
         $staged = @fopen($temporary, 'xb');
         if ($staged === false) {
@@ -140,7 +142,7 @@ function replacePasswordAndNotify(string $newPassword): bool
         if (DIRECTORY_SEPARATOR !== '\\' && !@chmod($temporary, fileperms($file) & 0777)) {
             return false;
         }
-        if (!sendPasswordResetEmail('IDE password reset', "Yeni şifrə: $newPassword\r\n")) {
+        if (!sendPasswordResetEmail('IDE password reset', "İstifadəçi adı: $newUsername\r\nYeni şifrə: $newPassword\r\n")) {
             return false;
         }
         if (@file_get_contents($file) !== $original) {
@@ -250,11 +252,15 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     }
     if ($resetPage && $action === 'save-reset-password') {
         $verified = $_SESSION['password_reset_verified'] ?? [];
+        $newUsername = $_POST['new_username'] ?? null;
         $newPassword = $_POST['new_password'] ?? null;
         $confirmation = $_POST['confirm_password'] ?? null;
         if (($verified['expires'] ?? 0) <= time() || ($verified['version'] ?? '') !== passwordVersion()) {
             unset($_SESSION['password_reset_verified']);
             $error = 'Bərpa icazəsinin müddəti bitib. Yeni kod istəyin.';
+        } elseif (!is_string($newUsername) || trim($newUsername) === '' || strlen($newUsername) > 128
+            || preg_match('/[\x00-\x1f\x7f]/', $newUsername) || !preg_match('//u', $newUsername)) {
+            $error = 'Boş olmayan və ən çox 128 baytlıq istifadəçi adı yazın.';
         } elseif (!is_string($newPassword) || $newPassword === '' || strlen($newPassword) > 256
             || preg_match('/[\x00-\x1f\x7f]/', $newPassword) || !preg_match('//u', $newPassword)) {
             $error = 'Boş olmayan və ən çox 256 baytlıq şifrə yazın.';
@@ -263,11 +269,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         } elseif (hash_equals(PASSWORD, $newPassword)) {
             $error = 'Cari şifrədən fərqli şifrə yazın.';
         } else {
-            if (replacePasswordAndNotify($newPassword)) {
+            if (replaceLoginAndNotify(trim($newUsername), $newPassword)) {
                 $_SESSION = ['csrf' => bin2hex(random_bytes(32))];
                 session_regenerate_id(true);
                 setcookie(REMEMBER_COOKIE, '', rememberCookieOptions(time() - 3600));
-                $resetMessage = 'Yeni şifrə poçt serverinə ötürüldü.';
+                $resetMessage = 'Yeni istifadəçi adı və şifrə poçt serverinə ötürüldü.';
             } else {
                 $error = 'Şifrə yenilənmədi. Poçt göndərişini və ide.php üçün yazma icazəsini yoxlayın.';
             }
@@ -1158,6 +1164,10 @@ function ideIcon(string $name): string
             && ($_SESSION['password_reset_verified']['version'] ?? '') === passwordVersion()): ?>
             <form class="reset-form" method="post" action="ide.php?rst=resetpassword">
                 <input type="hidden" name="csrf" value="<?= $csrf ?>">
+                <label>İstifadəçi adı
+                    <input name="new_username" autocomplete="username" maxlength="128"
+                        value="<?= htmlspecialchars(is_string($_POST['new_username'] ?? null) ? $_POST['new_username'] : USERNAME, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?>" required>
+                </label>
                 <label>Yeni şifrə
                     <input type="password" name="new_password" autocomplete="new-password" maxlength="256" required>
                 </label>
@@ -2053,7 +2063,7 @@ function ideIcon(string $name): string
                 && loginForm.elements.username.value === rememberedUsername && passwordField.defaultValue !== '';
             if (useRemembered && passwordField.value === '') {
                 passwordField.value = passwordField.defaultValue;
-            } elseif (!useRemembered && passwordField.value === passwordField.defaultValue) {
+            } else if (!useRemembered && passwordField.value === passwordField.defaultValue) {
                 passwordField.value = '';
             }
             passwordField.autocomplete = useRemembered ? 'off' : 'current-password';
