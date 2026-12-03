@@ -684,6 +684,10 @@ if (isset($_GET['folder'])) {
     echo json_encode(array_merge($folders, $files), JSON_INVALID_UTF8_SUBSTITUTE);
     exit;
 }
+function ideIcon(string $name): string
+{
+    return '<svg class="icon" aria-hidden="true" focusable="false"><use href="#icon-' . $name . '"></use></svg>';
+}
 ?>
 <!doctype html>
 <html lang="az">
@@ -712,9 +716,26 @@ if (isset($_GET['folder'])) {
         #folder-path { margin: .2rem 0 0; color: #526077; overflow-wrap: anywhere; font-size: .875rem; }
         .tree, .tree ul { list-style: none; padding-left: .85rem; margin: 0; }
         .tree { flex: 1; min-height: 0; overflow: auto; padding: 0 .75rem .75rem; }
-        .tree button, .tree span { display: block; padding: .25rem; overflow-wrap: anywhere; text-align: left; }
-        .tree button { width: 100%; border: 0; background: transparent; }
+        .tree button { display: flex; align-items: flex-start; gap: .4rem; width: 100%; padding: .3rem .25rem; border: 0; border-radius: .3rem; background: transparent; text-align: left; }
+        .tree-name { min-width: 0; overflow-wrap: anywhere; }
+        .tree .icon { margin-top: .13em; }
+        .tree .icon-chevron { width: .7em; color: #637186; }
+        .tree .icon-chevron.is-expanded { transform: rotate(90deg); }
+        .tree .file-indent { flex: 0 0 .7em; }
+        .tree .icon-folder { color: #8b5200; }
+        .tree .icon-code { color: #225ba8; }
+        .tree .icon-media { color: #6740a1; }
+        .tree .icon-archive { color: #087467; }
+        .tree .icon-file { color: #637186; }
         .tree button:hover, .tree [aria-current="location"] { background: #e8eef7; }
+        .icon-library { position: absolute; width: 0; height: 0; overflow: hidden; }
+        .icon { display: inline-block; flex: none; width: 1.1em; height: 1.1em; vertical-align: -.15em; fill: none; stroke: currentColor; stroke-width: 1.65; stroke-linecap: round; stroke-linejoin: round; }
+        .icon-button, .context-menu .icon-button { display: inline-flex; align-items: center; gap: .4em; }
+        .icon-button { border: 1px solid #c5ceda; border-radius: .38rem; background: #f8faff; color: #23364e; }
+        .icon-button:hover:not(:disabled) { background: #eaf1fc; border-color: #91a8c6; }
+        .context-menu .icon-button { display: flex; }
+        .context-menu .icon-button:hover { background: #e8eef7; }
+        .icon-button:disabled { color: #697586; }
         .editor { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
         .editor-toolbar { display: flex; flex: none; gap: .75rem; align-items: center; justify-content: space-between; padding: .75rem 1rem; background: white; border-bottom: 1px solid #ddd; }
         .editor-location { min-width: 0; }
@@ -762,13 +783,36 @@ if (isset($_GET['folder'])) {
     </style>
 </head>
 <body>
+<svg class="icon-library" xmlns="http://www.w3.org/2000/svg" aria-hidden="true" focusable="false">
+    <symbol id="icon-back" viewBox="0 0 24 24"><path d="M19 12H5m6-6-6 6 6 6"/></symbol>
+    <symbol id="icon-forward" viewBox="0 0 24 24"><path d="M5 12h14m-6-6 6 6-6 6"/></symbol>
+    <symbol id="icon-up" viewBox="0 0 24 24"><path d="M12 19V5m-6 6 6-6 6 6"/></symbol>
+    <symbol id="icon-chevron" viewBox="0 0 24 24"><path d="m9 5 7 7-7 7"/></symbol>
+    <symbol id="icon-folder" viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/></symbol>
+    <symbol id="icon-folder-open" viewBox="0 0 24 24"><path d="M3 18V7a2 2 0 0 1 2-2h4l2 2h7a2 2 0 0 1 2 2v1M3 18l3-8h15a1 1 0 0 1 1 1.4l-2.5 6.4a2 2 0 0 1-1.9 1.2H4a1 1 0 0 1-1-1Z"/></symbol>
+    <symbol id="icon-file" viewBox="0 0 24 24"><path d="M6 3h8l4 4v13a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1Zm7 0v5h5M8 12h7m-7 4h5"/></symbol>
+    <symbol id="icon-code" viewBox="0 0 24 24"><path d="m8 7-5 5 5 5m8-10 5 5-5 5m-3-12-2 14"/></symbol>
+    <symbol id="icon-image" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="8.5" cy="9" r="1.5"/><path d="m4 17 5-5 3 3 4-4 5 5"/></symbol>
+    <symbol id="icon-video" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="m10 8 6 4-6 4Z"/></symbol>
+    <symbol id="icon-audio" viewBox="0 0 24 24"><path d="M9 18V6l11-2v12M9 18c0 1.1-1.3 2-3 2s-3-.9-3-2 1.3-2 3-2 3 .9 3 2Zm11-2c0 1.1-1.3 2-3 2s-3-.9-3-2 1.3-2 3-2 3 .9 3 2Z"/></symbol>
+    <symbol id="icon-archive" viewBox="0 0 24 24"><path d="M6 3h8l4 4v13a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1Zm7 0v5h5M10 5h1m-1 3h1m-1 3h1"/><rect x="9" y="14" width="3" height="3" rx=".4"/></symbol>
+    <symbol id="icon-save" viewBox="0 0 24 24"><path d="M5 3h12l4 4v12a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2Zm2 0v6h9V3M7 21v-8h10v8"/></symbol>
+    <symbol id="icon-upload" viewBox="0 0 24 24"><path d="M12 16V4m-4 4 4-4 4 4M4 15v4a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-4"/></symbol>
+    <symbol id="icon-download" viewBox="0 0 24 24"><path d="M12 4v12m-4-4 4 4 4-4M4 16v3a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-3"/></symbol>
+    <symbol id="icon-file-add" viewBox="0 0 24 24"><path d="M6 3h8l4 4v13a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1Zm7 0v5h5m-6 3v6m-3-3h6"/></symbol>
+    <symbol id="icon-folder-add" viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Zm9 3v6m-3-3h6"/></symbol>
+    <symbol id="icon-edit" viewBox="0 0 24 24"><path d="m4 20 5-1 11-11a1.4 1.4 0 0 0 0-2l-2-2a1.4 1.4 0 0 0-2 0L5 15Zm10-14 4 4"/></symbol>
+    <symbol id="icon-delete" viewBox="0 0 24 24"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13m-8 4v5m4-5v5"/></symbol>
+    <symbol id="icon-login" viewBox="0 0 24 24"><path d="M12 4h7a1 1 0 0 1 1 1v14a1 1 0 0 1-1 1h-7M3 12h12m-4-4 4 4-4 4"/></symbol>
+    <symbol id="icon-logout" viewBox="0 0 24 24"><path d="M12 4H5a1 1 0 0 0-1 1v14a1 1 0 0 0 1 1h7m-3-8h12m-4-4 4 4-4 4"/></symbol>
+</svg>
 <?php if ($loggedIn): ?>
 <div class="ide-shell">
     <header class="ide-header">
         <h1>IDE səhifəsi</h1>
         <form method="post" action="ide.php">
             <input type="hidden" name="csrf" value="<?= $csrf ?>">
-            <button type="submit" name="action" value="logout">Çıxış et</button>
+            <button class="icon-button" type="submit" name="action" value="logout"><?= ideIcon('logout') ?>Çıxış et</button>
         </form>
     </header>
     <div class="ide-layout">
@@ -776,9 +820,9 @@ if (isset($_GET['folder'])) {
           <div class="explorer-header">
             <h2 id="explorer-title">Fayllar və qovluqlar</h2>
             <div class="navigation">
-                <button id="back" type="button" disabled>Geri</button>
-                <button id="forward" type="button" disabled>İrəli</button>
-                <button id="up" type="button" disabled>Üst qovluq</button>
+                <button class="icon-button" id="back" type="button" disabled><?= ideIcon('back') ?>Geri</button>
+                <button class="icon-button" id="forward" type="button" disabled><?= ideIcon('forward') ?>İrəli</button>
+                <button class="icon-button" id="up" type="button" disabled><?= ideIcon('up') ?>Üst qovluq</button>
             </div>
             <p id="folder-error" role="alert" hidden></p>
           </div>
@@ -792,13 +836,13 @@ if (isset($_GET['folder'])) {
                     <p id="folder-path" aria-live="polite">/</p>
                 </div>
                 <div class="file-actions">
-                    <button id="save-file" type="button" aria-keyshortcuts="Control+S Meta+S" title="Ctrl+S / ⌘S" hidden>Saxla</button>
-                    <button id="upload-file" type="button" disabled>Upload</button>
+                    <button class="icon-button" id="save-file" type="button" aria-keyshortcuts="Control+S Meta+S" title="Ctrl+S / ⌘S" hidden><?= ideIcon('save') ?>Saxla</button>
+                    <button class="icon-button" id="upload-file" type="button" disabled><?= ideIcon('upload') ?>Upload</button>
                     <input id="upload-input" type="file" hidden>
-                    <button id="download-file" type="button" aria-controls="download-menu" aria-expanded="false" disabled>Download</button>
+                    <button class="icon-button" id="download-file" type="button" aria-controls="download-menu" aria-expanded="false" disabled><?= ideIcon('download') ?>Download</button>
                     <div id="download-menu" class="context-menu" hidden>
-                        <button id="download-open-file" type="button">Açıq faylı endir</button>
-                        <button id="download-folder" type="button">Cari qovluğu ZIP kimi endir</button>
+                        <button class="icon-button" id="download-open-file" type="button"><?= ideIcon('file') ?>Açıq faylı endir</button>
+                        <button class="icon-button" id="download-folder" type="button"><?= ideIcon('archive') ?>Cari qovluğu ZIP kimi endir</button>
                     </div>
                 </div>
             </div>
@@ -826,11 +870,11 @@ if (isset($_GET['folder'])) {
     </div>
 </div>
     <div id="context-menu" class="context-menu" role="group" aria-label="Fayl və qovluq əməliyyatları" hidden>
-        <button type="button" data-action="create-file">Yeni fayl</button>
-        <button type="button" data-action="create-folder">Yeni qovluq</button>
-        <button type="button" data-action="rename">Adını dəyiş</button>
-        <button type="button" data-action="extract-zip">ZIP-dən çıxar</button>
-        <button type="button" data-action="delete">Sil</button>
+        <button class="icon-button" type="button" data-action="create-file"><?= ideIcon('file-add') ?>Yeni fayl</button>
+        <button class="icon-button" type="button" data-action="create-folder"><?= ideIcon('folder-add') ?>Yeni qovluq</button>
+        <button class="icon-button" type="button" data-action="rename"><?= ideIcon('edit') ?>Adını dəyiş</button>
+        <button class="icon-button" type="button" data-action="extract-zip"><?= ideIcon('archive') ?>ZIP-dən çıxar</button>
+        <button class="icon-button" type="button" data-action="delete"><?= ideIcon('delete') ?>Sil</button>
     </div>
     <script>
         const tree = document.getElementById('file-tree');
@@ -1140,7 +1184,7 @@ if (isset($_GET['folder'])) {
         }
 
         contextMenu.addEventListener('click', async event => {
-            const action = event.target.dataset.action;
+            const action = event.target.closest('button[data-action]')?.dataset.action;
             if (!action || !menuTarget || managing) return;
             contextMenu.hidden = true;
 
@@ -1462,6 +1506,30 @@ if (isset($_GET['folder'])) {
             return path.slice(0, Math.max(0, path.lastIndexOf('/')));
         }
 
+        function treeIcon(name, style = name) {
+            const namespace = 'http://www.w3.org/2000/svg';
+            const icon = document.createElementNS(namespace, 'svg');
+            const use = document.createElementNS(namespace, 'use');
+            icon.setAttribute('class', 'icon icon-' + style);
+            icon.setAttribute('aria-hidden', 'true');
+            icon.setAttribute('focusable', 'false');
+            use.setAttribute('href', '#icon-' + name);
+            icon.append(use);
+            return icon;
+        }
+
+        function fileIcon(name) {
+            const extension = name.split('.').pop().toLowerCase();
+            if (/^(php|html?|css|scss|[mc]?js|jsx|tsx?|json|xml|sql|py|sh|ps1|bat|c|cpp|h|java|go|rb|rs|yml|yaml)$/.test(extension)) {
+                return treeIcon('code');
+            }
+            if (/^(png|jpe?g|gif|webp|avif|bmp|ico|svg)$/.test(extension)) return treeIcon('image', 'media');
+            if (/^(mp4|webm|ogv|mov|mkv|avi)$/.test(extension)) return treeIcon('video', 'media');
+            if (/^(mp3|wav|ogg|m4a|aac|flac)$/.test(extension)) return treeIcon('audio', 'media');
+            if (/^(zip|rar|7z|tar|gz)$/.test(extension)) return treeIcon('archive');
+            return treeIcon('file');
+        }
+
         async function showFolder(path, historyPosition = null) {
             const currentRequest = ++request;
             const segments = path === '' ? [] : path.split('/');
@@ -1503,8 +1571,20 @@ if (isset($_GET['folder'])) {
                         const label = document.createElement('button');
                         const entryPath = branches[depth] ? branches[depth] + '/' + entry.name : entry.name;
                         const expanded = entry.folder && entryPath === branches[depth + 1];
-                        label.textContent = (entry.folder ? (expanded ? '▾ ' : '▸ ') : '· ') + entry.name;
+                        const name = document.createElement('span');
+                        name.className = 'tree-name';
+                        name.textContent = entry.name;
                         label.type = 'button';
+                        if (entry.folder) {
+                            const arrow = treeIcon('chevron');
+                            arrow.classList.toggle('is-expanded', expanded);
+                            label.append(arrow, treeIcon(expanded ? 'folder-open' : 'folder', 'folder'), name);
+                        } else {
+                            const indent = document.createElement('span');
+                            indent.className = 'file-indent';
+                            indent.setAttribute('aria-hidden', 'true');
+                            label.append(indent, fileIcon(entry.name), name);
+                        }
                         label.addEventListener('contextmenu', event => {
                             event.stopPropagation();
                             showMenu(event, entryPath, entry.folder);
@@ -1567,7 +1647,7 @@ if (isset($_GET['folder'])) {
             <label>Şifrə
                 <input type="password" name="password" autocomplete="current-password" required>
             </label>
-            <button type="submit" name="action" value="login">Daxil ol</button>
+            <button class="icon-button" type="submit" name="action" value="login"><?= ideIcon('login') ?>Daxil ol</button>
         </form>
     </main>
 <?php endif; ?>
