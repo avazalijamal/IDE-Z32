@@ -756,7 +756,18 @@ function ideIcon(string $name): string
         .tree .icon-chevron.is-expanded { transform: rotate(90deg); }
         .tree .file-indent { flex: 0 0 .7em; }
         .tree .icon-folder { color: #f2c884; }
-        .tree .icon-code { color: #8abaff; }
+        .tree .icon-php { color: #c6b0ff; }
+        .tree .icon-html { color: #ff9a78; }
+        .tree .icon-css { color: #80bdff; }
+        .tree .icon-js { color: #f5d96f; }
+        .tree .icon-ts { color: #8eb9ff; }
+        .tree .icon-json { color: #c9e982; }
+        .tree .icon-markdown { color: #dce8f6; }
+        .tree .icon-sql { color: #ffb875; }
+        .tree .icon-python { color: #7cddca; }
+        .tree .icon-shell { color: #a7e39c; }
+        .tree .icon-config { color: #b2c3da; }
+        .tree .icon-xml { color: #f0a3cd; }
         .tree .icon-media { color: #d2afff; }
         .tree .icon-archive { color: var(--accent); }
         .tree .icon-file { color: var(--muted); }
@@ -843,7 +854,18 @@ function ideIcon(string $name): string
     <symbol id="icon-folder" viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/></symbol>
     <symbol id="icon-folder-open" viewBox="0 0 24 24"><path d="M3 18V7a2 2 0 0 1 2-2h4l2 2h7a2 2 0 0 1 2 2v1M3 18l3-8h15a1 1 0 0 1 1 1.4l-2.5 6.4a2 2 0 0 1-1.9 1.2H4a1 1 0 0 1-1-1Z"/></symbol>
     <symbol id="icon-file" viewBox="0 0 24 24"><path d="M6 3h8l4 4v13a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1Zm7 0v5h5M8 12h7m-7 4h5"/></symbol>
-    <symbol id="icon-code" viewBox="0 0 24 24"><path d="m8 7-5 5 5 5m8-10 5 5-5 5m-3-12-2 14"/></symbol>
+    <symbol id="icon-php" viewBox="0 0 24 24"><ellipse cx="12" cy="12" rx="10" ry="6.5"/><path d="m5 15 1.2-5h1.6a1.4 1.4 0 0 1 0 2.8H5.6m4.7 1.1 1-4.8m-.5 2.5h1.6l-.45 2.3m2.7 1.1 1.2-5h1.6a1.4 1.4 0 0 1 0 2.8h-2.3" stroke-width="1.3"/></symbol>
+    <symbol id="icon-html" viewBox="0 0 24 24"><path d="M3.5 3h17L19 19l-7 2-7-2L3.5 3Zm6 5-3 3 3 3m5-6 3 3-3 3m-2-7-1 8"/></symbol>
+    <symbol id="icon-css" viewBox="0 0 24 24"><path d="M3.5 3h17L19 19l-7 2-7-2L3.5 3ZM8 7h8l-.4 3.5H9m.2 3h6l-.3 3-2.9.9-2.6-.8"/></symbol>
+    <symbol id="icon-js" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="3"/><path d="M10 8v7a2 2 0 0 1-4 0m12-6a3 3 0 0 0-2.3-1c-2 0-2.7 2.2-1 3.2l1.7 1c2 1.2 1.4 3.8-.7 3.8a3.3 3.3 0 0 1-2.5-1.1"/></symbol>
+    <symbol id="icon-ts" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="3"/><path d="M6 8h6m-3 0v8m9-7a3 3 0 0 0-2.3-1c-2 0-2.7 2.2-1 3.2l1.7 1c2 1.2 1.4 3.8-.7 3.8a3.3 3.3 0 0 1-2.5-1.1"/></symbol>
+    <symbol id="icon-json" viewBox="0 0 24 24"><path d="M9 4H7a2 2 0 0 0-2 2v3a3 3 0 0 1-3 3 3 3 0 0 1 3 3v3a2 2 0 0 0 2 2h2m6-16h2a2 2 0 0 1 2 2v3a3 3 0 0 0 3 3 3 3 0 0 0-3 3v3a2 2 0 0 1-2 2h-2m-5-8h.01M14 12h.01"/></symbol>
+    <symbol id="icon-markdown" viewBox="0 0 24 24"><rect x="2" y="5" width="20" height="14" rx="2"/><path d="M5 15V9l3 3 3-3v6m6-6v6m-2-2 2 2 2-2"/></symbol>
+    <symbol id="icon-sql" viewBox="0 0 24 24"><ellipse cx="12" cy="6" rx="8" ry="3"/><path d="M4 6v12c0 1.7 3.6 3 8 3s8-1.3 8-3V6M4 12c0 1.7 3.6 3 8 3s8-1.3 8-3"/></symbol>
+    <symbol id="icon-python" viewBox="0 0 24 24"><path d="M5 12a3 3 0 0 1-3-3V7a3 3 0 0 1 3-3h5V2h4a3 3 0 0 1 3 3v4a3 3 0 0 1-3 3h-4a3 3 0 0 0-3 3v3a3 3 0 0 0 3 3h4v-2h5a3 3 0 0 0 3-3v-2a3 3 0 0 0-3-3M10 6h.01M14 17h.01"/></symbol>
+    <symbol id="icon-shell" viewBox="0 0 24 24"><rect x="2" y="4" width="20" height="16" rx="3"/><path d="m6 9 3 3-3 3m6 0h5"/></symbol>
+    <symbol id="icon-config" viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h16"/><circle cx="9" cy="6" r="2" fill="var(--panel)"/><circle cx="15" cy="12" r="2" fill="var(--panel)"/><circle cx="9" cy="18" r="2" fill="var(--panel)"/></symbol>
+    <symbol id="icon-xml" viewBox="0 0 24 24"><path d="m7 7-5 5 5 5m10-10 5 5-5 5m-7-8 4 6m0-6-4 6"/></symbol>
     <symbol id="icon-image" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="8.5" cy="9" r="1.5"/><path d="m4 17 5-5 3 3 4-4 5 5"/></symbol>
     <symbol id="icon-video" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="m10 8 6 4-6 4Z"/></symbol>
     <symbol id="icon-audio" viewBox="0 0 24 24"><path d="M9 18V6l11-2v12M9 18c0 1.1-1.3 2-3 2s-3-.9-3-2 1.3-2 3-2 3 .9 3 2Zm11-2c0 1.1-1.3 2-3 2s-3-.9-3-2 1.3-2 3-2 3 .9 3 2Z"/></symbol>
@@ -1570,11 +1592,22 @@ function ideIcon(string $name): string
             return icon;
         }
 
+        const fileTypeIcons = new Map([
+            ['php', 'php'], ['phtml', 'php'], ['html', 'html'], ['htm', 'html'],
+            ['css', 'css'], ['scss', 'css'], ['sass', 'css'], ['less', 'css'],
+            ['js', 'js'], ['jsx', 'js'], ['mjs', 'js'], ['cjs', 'js'],
+            ['ts', 'ts'], ['tsx', 'ts'], ['json', 'json'], ['jsonc', 'json'],
+            ['md', 'markdown'], ['markdown', 'markdown'], ['sql', 'sql'],
+            ['py', 'python'], ['pyw', 'python'], ['xml', 'xml'],
+            ['sh', 'shell'], ['bash', 'shell'], ['ps1', 'shell'], ['bat', 'shell'], ['cmd', 'shell'],
+            ['env', 'config'], ['gitignore', 'config'], ['ini', 'config'], ['toml', 'config'],
+            ['yaml', 'config'], ['yml', 'config']
+        ]);
+
         function fileIcon(name) {
-            const extension = name.split('.').pop().toLowerCase();
-            if (/^(php|html?|css|scss|[mc]?js|jsx|tsx?|json|xml|sql|py|sh|ps1|bat|c|cpp|h|java|go|rb|rs|yml|yaml)$/.test(extension)) {
-                return treeIcon('code');
-            }
+            const extension = name.includes('.') ? name.split('.').pop().toLowerCase() : '';
+            const type = fileTypeIcons.get(extension);
+            if (type) return treeIcon(type);
             if (/^(png|jpe?g|gif|webp|avif|bmp|ico|svg)$/.test(extension)) return treeIcon('image', 'media');
             if (/^(mp4|webm|ogv|mov|mkv|avi)$/.test(extension)) return treeIcon('video', 'media');
             if (/^(mp3|wav|ogg|m4a|aac|flac)$/.test(extension)) return treeIcon('audio', 'media');
