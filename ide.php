@@ -389,6 +389,17 @@ function transferPath($relative, string $root, string $prefix)
     return $path !== false && strncmp($path, $prefix, strlen($prefix)) === 0 ? $path : false;
 }
 
+function lockFileOperations()
+{
+    $lockPath = sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'ide-files-' . hash_hmac('sha256', __FILE__, REMEMBER_KEY) . '.lock';
+    $lock = @fopen($lockPath, 'c+b');
+    if ($lock !== false && !flock($lock, LOCK_EX)) {
+        fclose($lock);
+        return false;
+    }
+    return $lock;
+}
+
 function terminalEvent(array $event): void
 {
     echo json_encode($event, JSON_INVALID_UTF8_SUBSTITUTE) . "\n";
@@ -544,6 +555,11 @@ if (isset($_GET['upload'])) {
         http_response_code(400);
         exit;
     }
+    $fileLock = lockFileOperations();
+    if ($fileLock === false) {
+        http_response_code(503);
+        exit;
+    }
 
     $destination = rtrim($directory, DIRECTORY_SEPARATOR) . DIRECTORY_SEPARATOR . $name;
     $input = @fopen($temp, 'rb');
@@ -659,7 +675,7 @@ if (isset($_GET['manage'])) {
     $relative = $_POST['path'] ?? null;
     $name = $_POST['name'] ?? null;
     $create = $action === 'create-file' || $action === 'create-folder';
-    if (!is_string($relative) || (!$create && $action !== 'rename' && $action !== 'delete' && $action !== 'extract-zip')
+    if (!is_string($relative) || (!$create && !in_array($action, ['rename', 'delete', 'extract-zip', 'move'], true))
         || (($create || $action === 'rename') && !validFileName($name))) {
         http_response_code(400);
         exit;
@@ -676,6 +692,11 @@ if (isset($_GET['manage'])) {
         http_response_code(400);
         exit;
     }
+    $fileLock = lockFileOperations();
+    if ($fileLock === false) {
+        http_response_code(503);
+        exit;
+    }
 
     $sourceName = $create ? null : array_pop($parts);
     $parent = $parts === [] ? $root : realpath($prefix . implode(DIRECTORY_SEPARATOR, $parts));
@@ -687,6 +708,47 @@ if (isset($_GET['manage'])) {
 
     $base = rtrim($parent, DIRECTORY_SEPARATOR) . DIRECTORY_SEPARATOR;
     $source = $sourceName === null ? null : $base . $sourceName;
+    if ($action === 'move') {
+        $targetFolder = $_POST['destination'] ?? null;
+        $targetDirectory = transferPath($targetFolder, $root, $prefix);
+        $sourceInfo = @lstat($source);
+        if ($targetDirectory === false || !is_dir($targetDirectory) || $sourceInfo === false) {
+            http_response_code(404);
+            exit;
+        }
+
+        $targetBase = rtrim($targetDirectory, DIRECTORY_SEPARATOR) . DIRECTORY_SEPARATOR;
+        $target = $targetBase . $sourceName;
+        $windows = DIRECTORY_SEPARATOR === '\\';
+        $samePath = $windows ? strcasecmp($source, $target) === 0 : $source === $target;
+        $resolvedSource = realpath($source);
+        if (is_dir($source) && !is_link($source) && $resolvedSource !== false) {
+            $sourcePrefix = rtrim($resolvedSource, DIRECTORY_SEPARATOR) . DIRECTORY_SEPARATOR;
+            $inside = $windows ? strncasecmp($targetBase, $sourcePrefix, strlen($sourcePrefix)) === 0
+                : strncmp($targetBase, $sourcePrefix, strlen($sourcePrefix)) === 0;
+            if ($inside) {
+                http_response_code(400);
+                echo json_encode(['error' => 'Qovluğu öz içinə və ya alt qovluğuna köçürmək olmaz.']);
+                exit;
+            }
+        }
+
+        if (!$samePath) {
+            if (file_exists($target) || is_link($target)) {
+                http_response_code(409);
+                exit;
+            }
+            $targetInfo = @stat($targetDirectory);
+            if ($targetInfo === false || $sourceInfo['dev'] !== $targetInfo['dev'] || !@rename($source, $target)) {
+                http_response_code(403);
+                echo json_encode(['error' => 'Köçürmək mümkün olmadı. Təyinat qovluğunun yazma icazəsini və diskini yoxlayın.']);
+                exit;
+            }
+        }
+        echo json_encode(['path' => $targetFolder === '' ? $sourceName : $targetFolder . '/' . $sourceName],
+            JSON_INVALID_UTF8_SUBSTITUTE);
+        exit;
+    }
     if ($action === 'extract-zip') {
         $archivePath = transferPath($relative, $root, $prefix);
         $folderName = pathinfo($sourceName, PATHINFO_FILENAME);
@@ -1015,6 +1077,8 @@ function ideIcon(string $name): string
         .explorer h2 { margin-bottom: .7rem; }
         .navigation { display: flex; flex-wrap: wrap; gap: .35rem; }
         .navigation button { padding: .3rem .48rem; }
+        .move-controls { display: flex; flex-wrap: wrap; gap: .35rem; margin-top: .65rem; }
+        #move-source { flex-basis: 100%; color: var(--accent); overflow-wrap: anywhere; font-size: .82rem; }
         #folder-error { margin: .55rem 0 0; font-size: .85rem; }
 
         .tree, .tree ul { list-style: none; margin: 0; }
@@ -1151,6 +1215,7 @@ function ideIcon(string $name): string
     <symbol id="icon-file-add" viewBox="0 0 24 24"><path d="M6 3h8l4 4v13a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1Zm7 0v5h5m-6 3v6m-3-3h6"/></symbol>
     <symbol id="icon-folder-add" viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Zm9 3v6m-3-3h6"/></symbol>
     <symbol id="icon-edit" viewBox="0 0 24 24"><path d="m4 20 5-1 11-11a1.4 1.4 0 0 0 0-2l-2-2a1.4 1.4 0 0 0-2 0L5 15Zm10-14 4 4"/></symbol>
+    <symbol id="icon-move" viewBox="0 0 24 24"><path d="M4 11V7a2 2 0 0 1 2-2h3l2 2h7a2 2 0 0 1 2 2v2M4 15h16m-4-4 4 4-4 4"/></symbol>
     <symbol id="icon-delete" viewBox="0 0 24 24"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13m-8 4v5m4-5v5"/></symbol>
     <symbol id="icon-login" viewBox="0 0 24 24"><path d="M12 4h7a1 1 0 0 1 1 1v14a1 1 0 0 1-1 1h-7M3 12h12m-4-4 4 4-4 4"/></symbol>
     <symbol id="icon-logout" viewBox="0 0 24 24"><path d="M12 4H5a1 1 0 0 0-1 1v14a1 1 0 0 0 1 1h7m-3-8h12m-4-4 4 4-4 4"/></symbol>
@@ -1209,6 +1274,11 @@ function ideIcon(string $name): string
                 <button class="icon-button" id="forward" type="button" disabled><?= ideIcon('forward') ?>İrəli</button>
                 <button class="icon-button" id="up" type="button" disabled><?= ideIcon('up') ?>Üst qovluq</button>
             </div>
+            <div id="move-controls" class="move-controls" hidden>
+                <span id="move-source" role="status"></span>
+                <button class="icon-button" id="move-here" type="button"><?= ideIcon('move') ?>Bura köçür</button>
+                <button class="icon-button" id="cancel-move" type="button">Ləğv et</button>
+            </div>
             <p id="folder-error" role="alert" hidden></p>
           </div>
             <ul id="file-tree" class="tree"></ul>
@@ -1258,6 +1328,8 @@ function ideIcon(string $name): string
         <button class="icon-button" type="button" data-action="create-file"><?= ideIcon('file-add') ?>Yeni fayl</button>
         <button class="icon-button" type="button" data-action="create-folder"><?= ideIcon('folder-add') ?>Yeni qovluq</button>
         <button class="icon-button" type="button" data-action="rename"><?= ideIcon('edit') ?>Adını dəyiş</button>
+        <button class="icon-button" type="button" data-action="mark-move"><?= ideIcon('move') ?>Köçür</button>
+        <button class="icon-button" type="button" data-action="paste-move"><?= ideIcon('move') ?>Bura köçür</button>
         <button class="icon-button" type="button" data-action="extract-zip"><?= ideIcon('archive') ?>ZIP-dən çıxar</button>
         <button class="icon-button" type="button" data-action="delete"><?= ideIcon('delete') ?>Sil</button>
     </div>
@@ -1537,17 +1609,44 @@ function ideIcon(string $name): string
         });
         document.getElementById('download-folder').addEventListener('click', () => download(visits[position]));
         const contextMenu = document.getElementById('context-menu');
+        const moveControls = document.getElementById('move-controls');
+        const moveSourceLabel = document.getElementById('move-source');
+        const moveHere = document.getElementById('move-here');
+        let moveSelection = null;
         let menuTarget;
         let managing = false;
+
+        function setMoveSelection(selection) {
+            moveSelection = selection;
+            moveControls.hidden = selection === null;
+            moveSourceLabel.textContent = selection ? 'Köçürüləcək: ' + selection.path : '';
+        }
+
+        async function moveInto(destinationFolder) {
+            if (!moveSelection || managing) return;
+            await runFileOperation('move', moveSelection.path, moveSelection.folder, destinationFolder);
+        }
+
+        moveHere.addEventListener('click', () => moveInto(visits[position]));
+        document.getElementById('cancel-move').addEventListener('click', () => {
+            if (!managing) setMoveSelection(null);
+        });
 
         function showMenu(event, path, folder) {
             event.preventDefault();
             const anchor = event.currentTarget.getBoundingClientRect();
             menuTarget = { path, folder };
             for (const button of contextMenu.querySelectorAll('button')) {
-                const create = button.dataset.action.startsWith('create-');
-                const extract = button.dataset.action === 'extract-zip';
-                button.hidden = create ? !folder : extract ? folder || !/\.zip$/i.test(path) : path === '';
+                const action = button.dataset.action;
+                if (action === 'paste-move') {
+                    button.hidden = !folder || moveSelection === null;
+                } else if (action.startsWith('create-')) {
+                    button.hidden = !folder;
+                } else if (action === 'extract-zip') {
+                    button.hidden = folder || !/\.zip$/i.test(path);
+                } else {
+                    button.hidden = path === '';
+                }
             }
             contextMenu.hidden = false;
             contextMenu.style.left = Math.max(0, Math.min(event.clientX || anchor.left, innerWidth - contextMenu.offsetWidth)) + 'px';
@@ -1574,13 +1673,27 @@ function ideIcon(string $name): string
             contextMenu.hidden = true;
 
             const { path, folder } = menuTarget;
+            if (action === 'mark-move') {
+                setMoveSelection({ path, folder });
+                return;
+            }
+            if (action === 'paste-move') {
+                await moveInto(path);
+                return;
+            }
+            await runFileOperation(action, path, folder);
+        });
+
+        async function runFileOperation(action, path, folder, destination = '') {
             const oldName = path.split('/').pop();
             const create = action.startsWith('create-');
             const extract = action === 'extract-zip';
+            const move = action === 'move';
+            const relocates = move || action === 'rename';
             let name = '';
             if (action === 'delete') {
                 if (!window.confirm('“' + oldName + '” həmişəlik silinsin?')) return;
-            } else if (!extract) {
+            } else if (!extract && !move) {
                 const prompt = action === 'rename' ? 'Yeni ad' : (action === 'create-folder' ? 'Qovluğun adı' : 'Faylın adı');
                 name = window.prompt(prompt, action === 'rename' ? oldName : '');
                 if (name === null || name === '' || action === 'rename' && name === oldName) return;
@@ -1598,7 +1711,7 @@ function ideIcon(string $name): string
             try {
                 const sendOperation = recursive => fetch('ide.php?manage=1', {
                     method: 'POST',
-                    body: new URLSearchParams({ action, csrf, path, name, recursive })
+                    body: new URLSearchParams({ action, csrf, path, name, recursive, destination })
                 });
                 let response = await sendOperation('0');
                 if (action === 'delete' && response.status === 409) {
@@ -1625,13 +1738,13 @@ function ideIcon(string $name): string
                     return;
                 }
                 const parent = parentOf(path);
-                const renamed = parent ? parent + '/' + name : name;
+                const renamed = move ? (await response.json()).path : (parent ? parent + '/' + name : name);
                 const current = visits[position];
-                let next = current;
+                let next = move ? destination : current;
                 if (folder && !create && isWithin(current, path)) {
-                    next = action === 'rename' ? renamed + current.slice(path.length) : parent;
+                    next = relocates ? renamed + current.slice(path.length) : parent;
                 }
-                if (folder && action === 'rename') {
+                if (folder && relocates) {
                     visits.forEach((visit, index) => {
                         if (isWithin(visit, path)) visits[index] = renamed + visit.slice(path.length);
                     });
@@ -1643,7 +1756,16 @@ function ideIcon(string $name): string
                         }
                     }
                 }
-                if (affectsOpenFile && action === 'rename') {
+                if (move) {
+                    setMoveSelection(null);
+                } else if (moveSelection && isWithin(moveSelection.path, path)) {
+                    if (action === 'rename') {
+                        setMoveSelection({ ...moveSelection, path: renamed + moveSelection.path.slice(path.length) });
+                    } else if (action === 'delete') {
+                        setMoveSelection(null);
+                    }
+                }
+                if (affectsOpenFile && relocates) {
                     const newPath = renamed + activePath.slice(path.length);
                     if (openedFile) {
                         openedFile.path = newPath;
@@ -1673,7 +1795,7 @@ function ideIcon(string $name): string
             } finally {
                 managing = false;
             }
-        });
+        }
 
         function fileStatusText(message) {
             fileStatus.textContent = message;
