@@ -102,6 +102,164 @@ function deleteDirectoryContents(string $directory): bool
     return true;
 }
 
+function transferPath($relative, string $root, string $prefix)
+{
+    if ($relative === '') {
+        return $root;
+    }
+    if (!is_string($relative)) {
+        return false;
+    }
+    $parts = explode('/', $relative);
+    foreach ($parts as $part) {
+        if (!validFileName($part)) {
+            return false;
+        }
+    }
+    $path = realpath($prefix . implode(DIRECTORY_SEPARATOR, $parts));
+    return $path !== false && strncmp($path, $prefix, strlen($prefix)) === 0 ? $path : false;
+}
+
+function addDirectoryToZip(PharData $archive, string $directory, string $entry): void
+{
+    $archive->addEmptyDir($entry);
+    foreach (new FilesystemIterator($directory) as $item) {
+        $path = $item->getPathname();
+        $resolved = $item->getRealPath();
+        $samePath = $resolved !== false && (DIRECTORY_SEPARATOR === '\\'
+            ? strcasecmp($resolved, $path) === 0 : $resolved === $path);
+        if ($item->isLink() || !$samePath) {
+            continue;
+        }
+
+        $child = $entry . '/' . $item->getFilename();
+        if ($item->isDir()) {
+            addDirectoryToZip($archive, $resolved, $child);
+        } elseif ($item->isFile()) {
+            $archive->addFile($resolved, $child);
+        }
+    }
+}
+
+if (isset($_GET['upload'])) {
+    header('Content-Type: application/json; charset=utf-8');
+    if (!$loggedIn || $_SERVER['REQUEST_METHOD'] !== 'POST') {
+        http_response_code($loggedIn ? 405 : 401);
+        exit;
+    }
+    $directory = transferPath($_POST['folder'] ?? null, $root, $prefix);
+    $file = $_FILES['upload'] ?? [];
+    $name = $file['name'] ?? null;
+    $temp = $file['tmp_name'] ?? null;
+    if ($directory === false || !is_dir($directory) || !validFileName($name)
+        || ($file['error'] ?? null) !== UPLOAD_ERR_OK || !is_string($temp) || !is_uploaded_file($temp)) {
+        http_response_code(400);
+        exit;
+    }
+
+    $destination = rtrim($directory, DIRECTORY_SEPARATOR) . DIRECTORY_SEPARATOR . $name;
+    $input = @fopen($temp, 'rb');
+    $output = $input === false ? false : @fopen($destination, 'xb');
+    if ($output === false) {
+        http_response_code(file_exists($destination) || is_link($destination) ? 409 : 403);
+        exit;
+    }
+
+    $copied = stream_copy_to_stream($input, $output);
+    fclose($input);
+    $closed = fclose($output);
+    if ($copied === false || $copied !== $file['size'] || !$closed) {
+        @unlink($destination);
+        http_response_code(500);
+        exit;
+    }
+    echo json_encode(['ok' => true]);
+    exit;
+}
+
+if (isset($_GET['download'])) {
+    if (!$loggedIn) {
+        http_response_code(401);
+        exit;
+    }
+    session_write_close();
+    $path = transferPath($_GET['download'], $root, $prefix);
+    if ($path === false || !is_readable($path) || (!is_dir($path) && !is_file($path))) {
+        http_response_code(404);
+        exit('Endiriləcək fayl və ya qovluq əlçatan deyil.');
+    }
+
+    $name = $path === $root ? 'disk' : basename($path);
+    $isDirectory = is_dir($path);
+    $marker = false;
+    $zipPath = null;
+    try {
+        if ($isDirectory) {
+            $marker = tempnam(sys_get_temp_dir(), 'ide_zip_');
+            if ($marker === false) throw new RuntimeException();
+            $zipPath = $marker . '.zip';
+            $archive = new PharData($zipPath);
+            addDirectoryToZip($archive, $path, $name);
+            unset($archive);
+            $path = $zipPath;
+            $name .= '.zip';
+        }
+
+        $stream = @fopen($path, 'rb');
+        if ($stream === false) throw new RuntimeException();
+        header('Content-Type: ' . ($isDirectory ? 'application/zip' : 'application/octet-stream'));
+        header('X-Content-Type-Options: nosniff');
+        header("Content-Disposition: attachment; filename=\"download" . ($isDirectory ? '.zip' : '') . "\"; filename*=UTF-8''" . rawurlencode($name));
+        header('Content-Length: ' . fstat($stream)['size']);
+        fpassthru($stream);
+        fclose($stream);
+    } catch (Throwable $e) {
+        if (!headers_sent()) {
+            http_response_code(500);
+            header('Content-Type: text/plain; charset=utf-8');
+            echo 'Endirməni hazırlamaq mümkün olmadı.';
+        }
+    } finally {
+        unset($archive);
+        if ($zipPath !== null) @unlink($zipPath);
+        if ($marker !== false) @unlink($marker);
+    }
+    exit;
+}
+
+function extractZipEntries(Traversable $entries, string $destination): void
+{
+    foreach ($entries as $entry) {
+        $name = $entry->getFilename();
+        if (!validFileName($name) || $entry->isLink()) {
+            throw new RuntimeException();
+        }
+
+        $target = $destination . DIRECTORY_SEPARATOR . $name;
+        if ($entry->isDir()) {
+            if (!@mkdir($target)) {
+                throw new RuntimeException();
+            }
+            extractZipEntries(new FilesystemIterator($entry->getPathname()), $target);
+        } elseif ($entry->isFile()) {
+            $input = @fopen($entry->getPathname(), 'rb');
+            $output = $input === false ? false : @fopen($target, 'xb');
+            if ($output === false) {
+                if ($input !== false) fclose($input);
+                throw new RuntimeException();
+            }
+            $copied = stream_copy_to_stream($input, $output);
+            fclose($input);
+            $closed = fclose($output);
+            if ($copied !== $entry->getSize() || !$closed) {
+                throw new RuntimeException();
+            }
+        } else {
+            throw new RuntimeException();
+        }
+    }
+}
+
 if (isset($_GET['manage'])) {
     header('Content-Type: application/json; charset=utf-8');
     if (!$loggedIn || $_SERVER['REQUEST_METHOD'] !== 'POST') {
@@ -113,7 +271,7 @@ if (isset($_GET['manage'])) {
     $relative = $_POST['path'] ?? null;
     $name = $_POST['name'] ?? null;
     $create = $action === 'create-file' || $action === 'create-folder';
-    if (!is_string($relative) || (!$create && $action !== 'rename' && $action !== 'delete')
+    if (!is_string($relative) || (!$create && $action !== 'rename' && $action !== 'delete' && $action !== 'extract-zip')
         || (($create || $action === 'rename') && !validFileName($name))) {
         http_response_code(400);
         exit;
@@ -141,6 +299,36 @@ if (isset($_GET['manage'])) {
 
     $base = rtrim($parent, DIRECTORY_SEPARATOR) . DIRECTORY_SEPARATOR;
     $source = $sourceName === null ? null : $base . $sourceName;
+    if ($action === 'extract-zip') {
+        $archivePath = transferPath($relative, $root, $prefix);
+        $folderName = pathinfo($sourceName, PATHINFO_FILENAME);
+        if (strtolower(pathinfo($sourceName, PATHINFO_EXTENSION)) !== 'zip'
+            || $archivePath === false || !is_file($archivePath) || !validFileName($folderName)) {
+            http_response_code(400);
+            exit;
+        }
+
+        $target = $base . $folderName;
+        if (!@mkdir($target)) {
+            http_response_code(file_exists($target) || is_link($target) ? 409 : 403);
+            exit;
+        }
+        try {
+            $archive = new PharData($archivePath);
+            if (!$archive->isFileFormat(Phar::ZIP)) {
+                throw new RuntimeException();
+            }
+            extractZipEntries($archive, $target);
+            $parts[] = $folderName;
+            echo json_encode(['path' => implode('/', $parts)], JSON_INVALID_UTF8_SUBSTITUTE);
+        } catch (Throwable $e) {
+            deleteDirectoryContents($target);
+            @rmdir($target);
+            http_response_code(422);
+            echo json_encode(['error' => 'ZIP arxivini çıxarmaq mümkün olmadı.']);
+        }
+        exit;
+    }
     $destination = $action === 'delete' ? null : $base . $name;
     if ($source !== null && !file_exists($source) && !is_link($source)) {
         http_response_code(404);
@@ -227,6 +415,7 @@ if (isset($_GET['file'])) {
         'gif' => 'image/gif', 'webp' => 'image/webp', 'avif' => 'image/avif',
         'bmp' => 'image/bmp', 'ico' => 'image/x-icon', 'svg' => 'image/svg+xml',
         'mp4' => 'video/mp4', 'webm' => 'video/webm', 'ogv' => 'video/ogg', 'mov' => 'video/quicktime',
+        'mp3' => 'audio/mpeg',
     ];
     $mime = $media[$extension] ?? null;
     if (isset($_GET['preview']) && $mime !== null && $_SERVER['REQUEST_METHOD'] === 'GET') {
@@ -415,11 +604,14 @@ if (isset($_GET['folder'])) {
         #file-name { overflow-wrap: anywhere; }
         #file-editor { width: 100%; box-sizing: border-box; min-height: 65vh; padding: .75rem; font: 1rem monospace; }
         #file-preview img, #file-preview video { display: block; max-width: 100%; max-height: 75vh; }
+        #file-preview audio { display: block; max-width: 100%; }
         [hidden] { display: none !important; }
         .context-menu { position: fixed; z-index: 1; max-width: calc(100vw - 1rem); padding: .25rem; border: 1px solid #ddd; border-radius: .35rem; background: white; box-shadow: 0 .3rem 1rem #0002; }
         .context-menu button { display: block; width: 100%; border: 0; background: none; text-align: left; }
         .context-menu button:hover, .context-menu button:focus-visible { background: #e8eef7; }
         .context-menu [data-action="delete"] { color: #a21b22; }
+        .file-actions { position: relative; display: flex; flex-wrap: wrap; gap: .35rem; justify-content: flex-end; }
+        #download-menu { right: 0; top: 100%; position: absolute; width: max-content; }
     </style>
 </head>
 <body>
@@ -451,10 +643,20 @@ if (isset($_GET['folder'])) {
                     <strong id="file-name" hidden></strong>
                     <p id="folder-path" aria-live="polite">/</p>
                 </div>
-                <button id="save-file" type="button" aria-keyshortcuts="Control+S Meta+S" title="Ctrl+S / ⌘S" hidden>Saxla</button>
+                <div class="file-actions">
+                    <button id="save-file" type="button" aria-keyshortcuts="Control+S Meta+S" title="Ctrl+S / ⌘S" hidden>Saxla</button>
+                    <button id="upload-file" type="button" disabled>Upload</button>
+                    <input id="upload-input" type="file" hidden>
+                    <button id="download-file" type="button" aria-controls="download-menu" aria-expanded="false" disabled>Download</button>
+                    <div id="download-menu" class="context-menu" hidden>
+                        <button id="download-open-file" type="button">Açıq faylı endir</button>
+                        <button id="download-folder" type="button">Cari qovluğu ZIP kimi endir</button>
+                    </div>
+                </div>
             </div>
             <div class="editor-content">
                 <p id="file-status" role="status" hidden></p>
+                <p id="upload-status" role="status" hidden></p>
                 <textarea id="file-editor" aria-label="Faylın məzmunu" spellcheck="false" wrap="off" hidden></textarea>
                 <div id="file-preview"></div>
             </div>
@@ -465,6 +667,7 @@ if (isset($_GET['folder'])) {
         <button type="button" data-action="create-file">Yeni fayl</button>
         <button type="button" data-action="create-folder">Yeni qovluq</button>
         <button type="button" data-action="rename">Adını dəyiş</button>
+        <button type="button" data-action="extract-zip">ZIP-dən çıxar</button>
         <button type="button" data-action="delete">Sil</button>
     </div>
     <script>
@@ -487,6 +690,71 @@ if (isset($_GET['folder'])) {
         const filePreview = document.getElementById('file-preview');
         const saveFile = document.getElementById('save-file');
         const csrf = <?= json_encode($csrf) ?>;
+        const uploadButton = document.getElementById('upload-file');
+        const uploadInput = document.getElementById('upload-input');
+        const uploadStatus = document.getElementById('upload-status');
+        const downloadButton = document.getElementById('download-file');
+        const downloadMenu = document.getElementById('download-menu');
+        const downloadOpenFile = document.getElementById('download-open-file');
+        let uploadFolder = '';
+
+        uploadButton.addEventListener('click', () => {
+            uploadFolder = visits[position];
+            uploadInput.click();
+        });
+        uploadInput.addEventListener('change', async () => {
+            const file = uploadInput.files[0];
+            if (!file) return;
+            uploadInput.value = '';
+            const folder = uploadFolder;
+            uploadButton.disabled = true;
+            uploadStatus.hidden = false;
+            uploadStatus.textContent = 'Fayl yüklənir…';
+            try {
+                const body = new FormData();
+                body.set('csrf', csrf);
+                body.set('folder', folder);
+                body.set('upload', file);
+                const response = await fetch('ide.php?upload=1', { method: 'POST', body });
+                if (response.status === 401) return window.location.replace('ide.php');
+                if (response.status === 409) {
+                    uploadStatus.textContent = 'Bu adda fayl və ya qovluq artıq var.';
+                    return;
+                }
+                if (!response.ok) throw new Error();
+                uploadStatus.textContent = '“' + file.name + '” yükləndi.';
+                if (visits[position] === folder) await showFolder(folder);
+            } catch {
+                uploadStatus.textContent = 'Faylı yükləmək mümkün olmadı. Fayl ölçüsünü və qovluğun yazma icazəsini yoxlayın.';
+            } finally {
+                uploadButton.disabled = false;
+            }
+        });
+
+        function closeDownloadMenu() {
+            downloadMenu.hidden = true;
+            downloadButton.setAttribute('aria-expanded', 'false');
+        }
+        downloadButton.addEventListener('click', () => {
+            if (!downloadMenu.hidden) return closeDownloadMenu();
+            downloadOpenFile.hidden = activePath === null;
+            downloadMenu.hidden = false;
+            downloadButton.setAttribute('aria-expanded', 'true');
+        });
+        document.addEventListener('click', event => {
+            if (!downloadMenu.contains(event.target) && !downloadButton.contains(event.target)) closeDownloadMenu();
+        });
+        document.addEventListener('keydown', event => {
+            if (event.key === 'Escape') closeDownloadMenu();
+        });
+        function download(path) {
+            closeDownloadMenu();
+            window.location.assign('ide.php?download=' + encodeURIComponent(path));
+        }
+        downloadOpenFile.addEventListener('click', () => {
+            if (activePath !== null) download(activePath);
+        });
+        document.getElementById('download-folder').addEventListener('click', () => download(visits[position]));
         const contextMenu = document.getElementById('context-menu');
         let menuTarget;
         let managing = false;
@@ -497,7 +765,8 @@ if (isset($_GET['folder'])) {
             menuTarget = { path, folder };
             for (const button of contextMenu.querySelectorAll('button')) {
                 const create = button.dataset.action.startsWith('create-');
-                button.hidden = create ? !folder : path === '';
+                const extract = button.dataset.action === 'extract-zip';
+                button.hidden = create ? !folder : extract ? folder || !/\.zip$/i.test(path) : path === '';
             }
             contextMenu.hidden = false;
             contextMenu.style.left = Math.max(0, Math.min(event.clientX || anchor.left, innerWidth - contextMenu.offsetWidth)) + 'px';
@@ -526,16 +795,17 @@ if (isset($_GET['folder'])) {
             const { path, folder } = menuTarget;
             const oldName = path.split('/').pop();
             const create = action.startsWith('create-');
+            const extract = action === 'extract-zip';
             let name = '';
             if (action === 'delete') {
                 if (!window.confirm('“' + oldName + '” həmişəlik silinsin?')) return;
-            } else {
+            } else if (!extract) {
                 const prompt = action === 'rename' ? 'Yeni ad' : (action === 'create-folder' ? 'Qovluğun adı' : 'Faylın adı');
                 name = window.prompt(prompt, action === 'rename' ? oldName : '');
                 if (name === null || name === '' || action === 'rename' && name === oldName) return;
             }
 
-            const affectsOpenFile = !create && activePath !== null && isWithin(activePath, path);
+            const affectsOpenFile = !create && !extract && activePath !== null && isWithin(activePath, path);
             if (affectsOpenFile && openedFile?.saving) {
                 window.alert('Faylın saxlanması bitdikdən sonra yenidən cəhd edin.');
                 return;
@@ -568,6 +838,11 @@ if (isset($_GET['folder'])) {
                     return;
                 }
 
+                if (extract) {
+                    const result = await response.json();
+                    await showFolder(result.path);
+                    return;
+                }
                 const parent = parentOf(path);
                 const renamed = parent ? parent + '/' + name : name;
                 const current = visits[position];
@@ -670,7 +945,7 @@ if (isset($_GET['folder'])) {
                     return;
                 }
 
-                const preview = document.createElement(file.type === 'image' ? 'img' : 'video');
+                const preview = document.createElement(file.type === 'image' ? 'img' : file.type);
                 if (file.type === 'image') preview.alt = path.split('/').pop();
                 else preview.controls = true;
                 preview.addEventListener('error', () => {
@@ -808,6 +1083,8 @@ if (isset($_GET['folder'])) {
                 back.disabled = position === 0;
                 forward.disabled = position === visits.length - 1;
                 up.disabled = path === '';
+                if (uploadStatus.hidden) uploadButton.disabled = false;
+                downloadButton.disabled = false;
             } catch {
                 if (currentRequest !== request) return;
                 folderError.textContent = 'Qovluğu açmaq mümkün olmadı.';
