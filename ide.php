@@ -1,4 +1,5 @@
 <?php
+const FILENAME = 'ide.php';
 const USERNAME = 'admin';
 const PASSWORD = 'ide-local-2026';
 const PASSWORD_RESET_EMAIL = 'avazalijamal@gmail.com';
@@ -10,7 +11,7 @@ function rememberCookieOptions(int $expires): array
 {
     return [
         'expires' => $expires,
-        'path' => $_SERVER['SCRIPT_NAME'] ?? '/ide.php',
+        'path' => $_SERVER['SCRIPT_NAME'] ?? '/' . rawurlencode(FILENAME),
         'secure' => in_array(strtolower($_SERVER['HTTPS'] ?? ''), ['on', '1'], true),
         'httponly' => true,
         'samesite' => 'Strict',
@@ -186,6 +187,7 @@ session_start([
 ]);
 
 header('Cache-Control: no-store');
+$pageUrl = rawurlencode(FILENAME);
 $error = '';
 $_SESSION['csrf'] ??= bin2hex(random_bytes(32));
 if (!empty($_SESSION['authenticated']) && !hash_equals(passwordVersion(), $_SESSION['auth_version'] ?? '')) {
@@ -275,14 +277,14 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 setcookie(REMEMBER_COOKIE, '', rememberCookieOptions(time() - 3600));
                 $resetMessage = 'Yeni istifadəçi adı və şifrə poçt serverinə ötürüldü.';
             } else {
-                $error = 'Şifrə yenilənmədi. Poçt göndərişini və ide.php üçün yazma icazəsini yoxlayın.';
+                $error = 'Şifrə yenilənmədi. Poçt göndərişini və ' . FILENAME . ' üçün yazma icazəsini yoxlayın.';
             }
         }
     }
     if ($action === 'logout') {
         $_SESSION = [];
         session_regenerate_id(true);
-        header('Location: ide.php', true, 303);
+        header('Location: ' . $pageUrl, true, 303);
         exit;
     }
 
@@ -305,7 +307,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $_SESSION['authenticated'] = true;
             $_SESSION['auth_version'] = passwordVersion();
             $_SESSION['csrf'] = bin2hex(random_bytes(32));
-            header('Location: ide.php', true, 303);
+            header('Location: ' . $pageUrl, true, 303);
             exit;
         }
 
@@ -1227,7 +1229,7 @@ function ideIcon(string $name): string
         <?php if ($resetMessage !== ''): ?><p role="status"><?= htmlspecialchars($resetMessage, ENT_QUOTES, 'UTF-8') ?></p><?php endif; ?>
         <?php if (($_SESSION['password_reset_verified']['expires'] ?? 0) > time()
             && ($_SESSION['password_reset_verified']['version'] ?? '') === passwordVersion()): ?>
-            <form class="reset-form" method="post" action="ide.php?rst=resetpassword">
+            <form class="reset-form" method="post" action="<?= $pageUrl ?>?rst=resetpassword">
                 <input type="hidden" name="csrf" value="<?= $csrf ?>">
                 <label>İstifadəçi adı
                     <input name="new_username" autocomplete="username" maxlength="128"
@@ -1242,7 +1244,7 @@ function ideIcon(string $name): string
                 <button class="icon-button" type="submit" name="action" value="save-reset-password">Şifrəni yenilə</button>
             </form>
         <?php elseif (isset($_SESSION['password_reset'])): ?>
-            <form class="reset-form" method="post" action="ide.php?rst=resetpassword">
+            <form class="reset-form" method="post" action="<?= $pageUrl ?>?rst=resetpassword">
                 <input type="hidden" name="csrf" value="<?= $csrf ?>">
                 <label>Bərpa kodu
                     <input name="reset_code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{8}" maxlength="8" required>
@@ -1250,17 +1252,17 @@ function ideIcon(string $name): string
                 <button class="icon-button" type="submit" name="action" value="confirm-reset">Kodu təsdiqlə</button>
             </form>
         <?php endif; ?>
-        <form class="reset-form" method="post" action="ide.php?rst=resetpassword">
+        <form class="reset-form" method="post" action="<?= $pageUrl ?>?rst=resetpassword">
             <input type="hidden" name="csrf" value="<?= $csrf ?>">
             <button class="icon-button" type="submit" name="action" value="send-reset-code">Bərpa kodunu göndər</button>
         </form>
-        <p class="reset-link"><a href="ide.php">Girişə qayıt</a></p>
+        <p class="reset-link"><a href="<?= $pageUrl ?>">Girişə qayıt</a></p>
     </main>
 <?php elseif ($loggedIn): ?>
 <div class="ide-shell">
     <header class="ide-header">
         <h1>IDE səhifəsi</h1>
-        <form method="post" action="ide.php">
+        <form method="post" action="<?= $pageUrl ?>">
             <input type="hidden" name="csrf" value="<?= $csrf ?>">
             <button class="icon-button" type="submit" name="action" value="logout"><?= ideIcon('logout') ?>Çıxış et</button>
         </form>
@@ -1334,6 +1336,7 @@ function ideIcon(string $name): string
         <button class="icon-button" type="button" data-action="delete"><?= ideIcon('delete') ?>Sil</button>
     </div>
     <script>
+        const pageUrl = <?= json_encode($pageUrl) ?>;
         const tree = document.getElementById('file-tree');
         const pathLabel = document.getElementById('folder-path');
         const folderError = document.getElementById('folder-error');
@@ -1483,11 +1486,11 @@ function ideIcon(string $name): string
                 terminalScreen.scrollTop = terminalScreen.scrollHeight;
             }
             try {
-                const response = await fetch('ide.php?terminal=1', {
+                const response = await fetch(pageUrl + '?terminal=1', {
                     method: 'POST',
                     body: new URLSearchParams({ csrf, folder, command, cwd: terminalDirectory })
                 });
-                if (response.status === 401) return window.location.replace('ide.php');
+                if (response.status === 401) return window.location.replace(pageUrl);
                 if (!response.ok || !response.body) throw new Error();
 
                 const reader = response.body.getReader();
@@ -1558,7 +1561,7 @@ function ideIcon(string $name): string
                 body.set('upload', file);
                 const status = await new Promise((resolve, reject) => {
                     const request = new XMLHttpRequest();
-                    request.open('POST', 'ide.php?upload=1');
+                    request.open('POST', pageUrl + '?upload=1');
                     request.upload.addEventListener('progress', event => {
                         if (event.lengthComputable) {
                             uploadStatus.textContent = 'Fayl yüklənir… ' + Math.round(event.loaded * 100 / event.total) + '%';
@@ -1569,7 +1572,7 @@ function ideIcon(string $name): string
                     request.addEventListener('abort', reject);
                     request.send(body);
                 });
-                if (status === 401) return window.location.replace('ide.php');
+                if (status === 401) return window.location.replace(pageUrl);
                 if (status === 409) {
                     uploadStatus.textContent = 'Bu adda fayl və ya qovluq artıq var.';
                     return;
@@ -1602,7 +1605,7 @@ function ideIcon(string $name): string
         });
         function download(path) {
             closeDownloadMenu();
-            window.location.assign('ide.php?download=' + encodeURIComponent(path));
+            window.location.assign(pageUrl + '?download=' + encodeURIComponent(path));
         }
         downloadOpenFile.addEventListener('click', () => {
             if (activePath !== null) download(activePath);
@@ -1709,7 +1712,7 @@ function ideIcon(string $name): string
 
             managing = true;
             try {
-                const sendOperation = recursive => fetch('ide.php?manage=1', {
+                const sendOperation = recursive => fetch(pageUrl + '?manage=1', {
                     method: 'POST',
                     body: new URLSearchParams({ action, csrf, path, name, recursive, destination })
                 });
@@ -1722,7 +1725,7 @@ function ideIcon(string $name): string
                         if (response.status === 403) await showFolder(visits[position]);
                     }
                 }
-                if (response.status === 401) return window.location.replace('ide.php');
+                if (response.status === 401) return window.location.replace(pageUrl);
                 if (!response.ok) {
                     const details = await response.json().catch(() => ({}));
                     const message = response.status === 409 ? 'Bu adda fayl və ya qovluq artıq var.'
@@ -1803,7 +1806,7 @@ function ideIcon(string $name): string
         }
 
         function fileUrl(path) {
-            return 'ide.php?file=' + encodeURIComponent(path);
+            return pageUrl + '?file=' + encodeURIComponent(path);
         }
 
         let activePath = null;
@@ -1927,7 +1930,7 @@ function ideIcon(string $name): string
             fileStatusText('Fayl açılır…');
             try {
                 const response = await fetch(fileUrl(path));
-                if (response.status === 401) return window.location.replace('ide.php');
+                if (response.status === 401) return window.location.replace(pageUrl);
                 if (response.status === 415) {
                     if (currentRequest === fileRequest) fileStatusText('Bu faylın formatı və ya ölçüsü dəstəklənmir.');
                     return;
@@ -2056,9 +2059,9 @@ function ideIcon(string $name): string
 
             try {
                 const levels = await Promise.all(branches.map(async branch => {
-                    const response = await fetch('ide.php?folder=' + encodeURIComponent(branch));
+                    const response = await fetch(pageUrl + '?folder=' + encodeURIComponent(branch));
                     if (response.status === 401) {
-                        window.location.replace('ide.php');
+                        window.location.replace(pageUrl);
                     }
                     if (response.status === 404 && (initialFolder === branch || initialFolder.startsWith(branch + '/'))) {
                         return null;
@@ -2156,7 +2159,7 @@ function ideIcon(string $name): string
     <main>
         <h1>Giriş</h1>
         <p id="login-error" role="alert"<?= $error === '' ? ' hidden' : '' ?>><?= htmlspecialchars($error, ENT_QUOTES, 'UTF-8') ?></p>
-        <form id="login-form" method="post" action="ide.php" autocomplete="on">
+        <form id="login-form" method="post" action="<?= $pageUrl ?>" autocomplete="on">
             <input type="hidden" name="csrf" value="<?= $csrf ?>">
             <label>İstifadəçi adı
                 <input name="username" autocomplete="username" value="<?= htmlspecialchars($rememberedLogin['username'] ?? '', ENT_QUOTES, 'UTF-8') ?>" required>
