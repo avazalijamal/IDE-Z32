@@ -1,7 +1,7 @@
 <?php
 const FILENAME = 'ide.php';
 const USERNAME = 'admin';
-const PASSWORD = 'ide-local-2026';
+const PASSWORD = 'admin';
 const PASSWORD_RESET_EMAIL = 'avazalijamal@gmail.com';
 const PASSWORD_RESET_FROM = '';
 const REMEMBER_COOKIE = 'ide_remember';
