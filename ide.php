@@ -702,7 +702,7 @@ if (isset($_GET['folder'])) {
         .ide-shell { display: flex; flex-direction: column; height: 100vh; height: 100dvh; }
         .ide-header { flex: none; display: flex; justify-content: space-between; align-items: center; padding: .75rem 1rem; background: white; border-bottom: 1px solid #ddd; }
         .ide-header h1 { margin: 0; font-size: 1.125rem; }
-        .ide-layout { flex: 1; min-height: 0; display: grid; grid-template-columns: clamp(8rem, 30vw, 18rem) minmax(0, 1fr); }
+        .ide-layout { flex: 1; min-height: 0; display: grid; grid-template-columns: clamp(min(8rem, 35%), var(--sidebar-width, min(30vw, 18rem)), 54%) .4rem minmax(0, 1fr); }
         .explorer { display: flex; flex-direction: column; min-width: 0; min-height: 0; background: white; border-right: 1px solid #ddd; }
         .explorer-header { padding: .75rem; }
         .explorer h2 { font-size: 1rem; margin: 0 0 .5rem; }
@@ -719,7 +719,14 @@ if (isset($_GET['folder'])) {
         .editor-toolbar { display: flex; flex: none; gap: .75rem; align-items: center; justify-content: space-between; padding: .75rem 1rem; background: white; border-bottom: 1px solid #ddd; }
         .editor-location { min-width: 0; }
         .editor-content { flex: 1; min-height: 0; overflow: auto; padding: 1rem; }
-        .terminal { display: flex; flex-direction: column; flex: 0 1 32%; min-height: 7.25rem; border-top: 1px solid #30363d; background: #101419; color: #e6edf3; }
+        .terminal { display: flex; flex-direction: column; flex: 0 1 var(--terminal-height, 32%); min-height: min(7.25rem, 34%); max-height: 74%; background: #101419; color: #e6edf3; }
+        .panel-divider { position: relative; z-index: 1; touch-action: none; background: #d9dee5; }
+        .panel-divider:hover, .panel-divider:focus-visible, .panel-divider.is-dragging { background: #5686cb; outline: none; }
+        .panel-divider[aria-orientation="vertical"] { cursor: col-resize; }
+        .panel-divider[aria-orientation="horizontal"] { flex: 0 0 .4rem; cursor: row-resize; }
+        .ide-shell.is-resizing { user-select: none; }
+        .ide-shell.is-resizing-columns, .ide-shell.is-resizing-columns * { cursor: col-resize !important; }
+        .ide-shell.is-resizing-rows, .ide-shell.is-resizing-rows * { cursor: row-resize !important; }
         .terminal h2 { font-size: .8rem; font-weight: 600; margin: 0; padding: .45rem .75rem; border-bottom: 1px solid #30363d; }
         #terminal-directory { margin-left: .65rem; color: #a6b3c2; font: .8rem Consolas, "Courier New", monospace; overflow-wrap: anywhere; }
         .terminal-screen { flex: 1; min-height: 0; overflow: auto; padding: .6rem .75rem; font: .9rem/1.5 Consolas, "Courier New", monospace; }
@@ -753,7 +760,7 @@ if (isset($_GET['folder'])) {
         </form>
     </header>
     <div class="ide-layout">
-        <aside class="explorer" aria-labelledby="explorer-title">
+        <aside class="explorer" id="explorer-panel" aria-labelledby="explorer-title">
           <div class="explorer-header">
             <h2 id="explorer-title">Fayllar və qovluqlar</h2>
             <div class="navigation">
@@ -765,6 +772,7 @@ if (isset($_GET['folder'])) {
           </div>
             <ul id="file-tree" class="tree"></ul>
         </aside>
+        <div class="panel-divider" id="sidebar-divider" role="separator" aria-label="Sol panelin eni" aria-controls="explorer-panel" aria-orientation="vertical" tabindex="0"></div>
         <section class="editor" aria-label="Fayl redaktoru">
             <div class="editor-toolbar">
                 <div class="editor-location">
@@ -788,7 +796,8 @@ if (isset($_GET['folder'])) {
                 <textarea id="file-editor" aria-label="Faylın məzmunu" spellcheck="false" wrap="off" hidden></textarea>
                 <div id="file-preview"></div>
             </div>
-            <section class="terminal" aria-labelledby="terminal-title">
+            <div class="panel-divider" id="terminal-divider" role="separator" aria-label="Terminalın hündürlüyü" aria-controls="terminal-panel" aria-orientation="horizontal" tabindex="0"></div>
+            <section class="terminal" id="terminal-panel" aria-labelledby="terminal-title">
                 <h2 id="terminal-title">Terminal <span id="terminal-directory"></span></h2>
                 <div class="terminal-screen" id="terminal-screen">
                     <pre id="terminal-output" role="log" aria-label="Terminal çıxışı"></pre>
@@ -828,6 +837,64 @@ if (isset($_GET['folder'])) {
         const filePreview = document.getElementById('file-preview');
         const saveFile = document.getElementById('save-file');
         const csrf = <?= json_encode($csrf) ?>;
+        const shellLayout = document.querySelector('.ide-shell');
+        const workspaceLayout = document.querySelector('.ide-layout');
+        const editorLayout = document.querySelector('.editor');
+        const explorerPanel = document.getElementById('explorer-panel');
+        const terminalPanel = document.getElementById('terminal-panel');
+
+        function makeDivider(id, panel, container, property, columns) {
+            const divider = document.getElementById(id);
+            const coordinate = event => columns ? event.clientX : event.clientY;
+            const panelSize = () => columns ? panel.offsetWidth : panel.offsetHeight;
+            const containerSize = () => columns ? container.clientWidth : container.clientHeight;
+            const updateValue = () => {
+                const total = containerSize();
+                if (total) divider.setAttribute('aria-valuenow', String(Math.round(panelSize() * 100 / total)));
+            };
+            const setSize = size => {
+                const total = containerSize();
+                const minimum = columns ? Math.min(128, total * .35) : Math.min(116, total * .34);
+                const maximum = total * (columns ? .54 : .74);
+                container.style.setProperty(property, Math.max(minimum, Math.min(size, maximum)) + 'px');
+                updateValue();
+            };
+            const direction = columns ? 1 : -1;
+            const resizeClass = columns ? 'is-resizing-columns' : 'is-resizing-rows';
+            let drag = null;
+
+            divider.addEventListener('pointerdown', event => {
+                if (!event.isPrimary || event.button !== 0) return;
+                event.preventDefault();
+                divider.focus();
+                divider.setPointerCapture(event.pointerId);
+                drag = { position: coordinate(event), size: panelSize() };
+                divider.classList.add('is-dragging');
+                shellLayout.classList.add('is-resizing', resizeClass);
+            });
+            divider.addEventListener('pointermove', event => {
+                if (drag && divider.hasPointerCapture(event.pointerId)) {
+                    setSize(drag.size + direction * (coordinate(event) - drag.position));
+                }
+            });
+            divider.addEventListener('lostpointercapture', () => {
+                drag = null;
+                divider.classList.remove('is-dragging');
+                shellLayout.classList.remove('is-resizing', resizeClass);
+            });
+            divider.addEventListener('keydown', event => {
+                const previous = columns ? 'ArrowLeft' : 'ArrowUp';
+                const next = columns ? 'ArrowRight' : 'ArrowDown';
+                if (event.key !== previous && event.key !== next) return;
+                event.preventDefault();
+                setSize(panelSize() + (event.key === next ? 16 : -16) * direction);
+            });
+            new ResizeObserver(updateValue).observe(panel);
+            updateValue();
+        }
+
+        makeDivider('sidebar-divider', explorerPanel, workspaceLayout, '--sidebar-width', true);
+        makeDivider('terminal-divider', terminalPanel, editorLayout, '--terminal-height', false);
         const terminalScreen = document.getElementById('terminal-screen');
         const terminalCommand = document.getElementById('terminal-command');
         const terminalOutput = document.getElementById('terminal-output');
