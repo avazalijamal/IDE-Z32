@@ -120,6 +120,125 @@ function transferPath($relative, string $root, string $prefix)
     return $path !== false && strncmp($path, $prefix, strlen($prefix)) === 0 ? $path : false;
 }
 
+function terminalEvent(array $event): void
+{
+    echo json_encode($event, JSON_INVALID_UTF8_SUBSTITUTE) . "\n";
+    flush();
+}
+
+function streamTerminalOutput(array $files, array &$offsets, int &$remaining): bool
+{
+    $truncated = false;
+    foreach ($files as $channel => $path) {
+        clearstatcache(true, $path);
+        $size = filesize($path);
+        while ($size !== false && $offsets[$channel] < $size && $remaining > 0) {
+            $chunk = file_get_contents($path, false, null, $offsets[$channel], min(8192, $remaining));
+            if ($chunk === false || $chunk === '') break;
+            $length = strlen($chunk);
+            $offsets[$channel] += $length;
+            $remaining -= $length;
+            terminalEvent(['channel' => $channel, 'data' => base64_encode($chunk)]);
+        }
+        $truncated = $truncated || ($size !== false && $size > $offsets[$channel]);
+    }
+    return $truncated;
+}
+
+if (isset($_GET['terminal'])) {
+    header('Content-Type: application/json; charset=utf-8');
+    if (!$loggedIn) {
+        http_response_code(401);
+        exit;
+    }
+    if ($_SERVER['REQUEST_METHOD'] !== 'POST') {
+        http_response_code(405);
+        exit;
+    }
+    session_write_close();
+    $directory = transferPath($_POST['folder'] ?? null, $root, $prefix);
+    $cwd = $_POST['cwd'] ?? '';
+    if (is_string($cwd) && $cwd !== '' && strpos($cwd, "\0") === false) {
+        $directory = realpath($cwd);
+    }
+    $command = $_POST['command'] ?? null;
+    if ($directory === false || !is_dir($directory) || !is_string($command)
+        || trim($command) === '' || strpos($command, "\0") !== false) {
+        http_response_code(400);
+        exit;
+    }
+
+    $windows = DIRECTORY_SEPARATOR === '\\';
+    $files = [
+        'stdout' => tempnam(sys_get_temp_dir(), 'ide_term_'),
+        'stderr' => tempnam(sys_get_temp_dir(), 'ide_err_'),
+        'directory' => tempnam(sys_get_temp_dir(), 'ide_cwd_'),
+    ];
+    if (in_array(false, $files, true)) {
+        foreach ($files as $path) {
+            if ($path !== false) @unlink($path);
+        }
+        http_response_code(500);
+        exit;
+    }
+    $cwdFile = $files['directory'];
+    unset($files['directory']);
+    $environment = array_merge(getenv(), ['IDE_TERMINAL_CWD_FILE' => $cwdFile]);
+    $shell = $windows
+        ? ['powershell.exe', '-NoLogo', '-NoProfile', '-NonInteractive', '-Command',
+            '[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new(); try { & {' . "\n"
+            . $command . "\n" . '} ; if ($?) { exit 0 }; if ($LASTEXITCODE) { exit $LASTEXITCODE }; exit 1 '
+            . '} finally { [System.IO.File]::WriteAllText($env:IDE_TERMINAL_CWD_FILE, (Get-Location).ProviderPath) }']
+        : ['/bin/sh', '-c', 'trap \'pwd -P > "$IDE_TERMINAL_CWD_FILE"\' EXIT' . "\n" . $command];
+    $timeout = false;
+    try {
+        $process = @proc_open($shell, [
+            0 => ['file', $windows ? 'NUL' : '/dev/null', 'r'],
+            1 => ['file', $files['stdout'], 'w'],
+            2 => ['file', $files['stderr'], 'w'],
+        ], $pipes, $directory, $environment, ['bypass_shell' => true]);
+        if (!is_resource($process)) {
+            throw new RuntimeException();
+        }
+
+        @ini_set('zlib.output_compression', '0');
+        while (ob_get_level() && @ob_end_flush()) {}
+        header('Content-Type: application/x-ndjson; charset=utf-8');
+        header('X-Accel-Buffering: no');
+        @set_time_limit(310);
+        terminalEvent(['cwd' => $directory]);
+
+        $offsets = ['stdout' => 0, 'stderr' => 0];
+        $remaining = 128 * 1024;
+        $deadline = microtime(true) + 300;
+        do {
+            streamTerminalOutput($files, $offsets, $remaining);
+            $status = proc_get_status($process);
+            if (!$status['running']) break;
+            if (microtime(true) >= $deadline) {
+                $timeout = true;
+                proc_terminate($process, 9);
+                break;
+            }
+            usleep(100000);
+        } while (true);
+        $closedCode = proc_close($process);
+        $newDirectory = rtrim((string) file_get_contents($cwdFile), "\r\n");
+        terminalEvent([
+            'cwd' => is_dir($newDirectory) ? $newDirectory : $directory,
+            'truncated' => streamTerminalOutput($files, $offsets, $remaining),
+            'timeout' => $timeout,
+            'code' => $timeout ? null : ($status['exitcode'] >= 0 ? $status['exitcode'] : $closedCode),
+        ]);
+    } catch (Throwable $e) {
+        if (headers_sent()) terminalEvent(['error' => true]);
+        else http_response_code(500);
+    } finally {
+        foreach (array_merge($files, [$cwdFile]) as $path) @unlink($path);
+    }
+    exit;
+}
+
 function addDirectoryToZip(PharData $archive, string $directory, string $entry): void
 {
     $archive->addEmptyDir($entry);
@@ -600,6 +719,15 @@ if (isset($_GET['folder'])) {
         .editor-toolbar { display: flex; flex: none; gap: .75rem; align-items: center; justify-content: space-between; padding: .75rem 1rem; background: white; border-bottom: 1px solid #ddd; }
         .editor-location { min-width: 0; }
         .editor-content { flex: 1; min-height: 0; overflow: auto; padding: 1rem; }
+        .terminal { display: flex; flex-direction: column; flex: 0 1 32%; min-height: 7.25rem; border-top: 1px solid #30363d; background: #101419; color: #e6edf3; }
+        .terminal h2 { font-size: .8rem; font-weight: 600; margin: 0; padding: .45rem .75rem; border-bottom: 1px solid #30363d; }
+        #terminal-directory { margin-left: .65rem; color: #a6b3c2; font: .8rem Consolas, "Courier New", monospace; overflow-wrap: anywhere; }
+        .terminal-screen { flex: 1; min-height: 0; overflow: auto; padding: .6rem .75rem; font: .9rem/1.5 Consolas, "Courier New", monospace; }
+        .terminal pre { margin: 0; font: inherit; white-space: pre-wrap; overflow-wrap: anywhere; }
+        .terminal-line { display: flex; align-items: baseline; gap: .6ch; }
+        .terminal-chevron { color: #82dc9b; }
+        #terminal-command { flex: 1; min-width: 0; white-space: pre-wrap; overflow-wrap: anywhere; caret-color: #82dc9b; outline: none; }
+        #terminal-command[aria-disabled="true"] { opacity: .55; }
         #file-status { margin-top: 0; }
         #file-name { overflow-wrap: anywhere; }
         #file-editor { width: 100%; box-sizing: border-box; min-height: 65vh; padding: .75rem; font: 1rem monospace; }
@@ -660,6 +788,16 @@ if (isset($_GET['folder'])) {
                 <textarea id="file-editor" aria-label="Faylın məzmunu" spellcheck="false" wrap="off" hidden></textarea>
                 <div id="file-preview"></div>
             </div>
+            <section class="terminal" aria-labelledby="terminal-title">
+                <h2 id="terminal-title">Terminal <span id="terminal-directory"></span></h2>
+                <div class="terminal-screen" id="terminal-screen">
+                    <pre id="terminal-output" role="log" aria-label="Terminal çıxışı"></pre>
+                    <div class="terminal-line">
+                        <span class="terminal-chevron" aria-hidden="true">&gt;</span>
+                        <span id="terminal-command" role="textbox" aria-label="Terminal komandası" aria-disabled="true" tabindex="0" contenteditable="false" spellcheck="false"></span>
+                    </div>
+                </div>
+            </section>
         </section>
     </div>
 </div>
@@ -690,6 +828,124 @@ if (isset($_GET['folder'])) {
         const filePreview = document.getElementById('file-preview');
         const saveFile = document.getElementById('save-file');
         const csrf = <?= json_encode($csrf) ?>;
+        const terminalScreen = document.getElementById('terminal-screen');
+        const terminalCommand = document.getElementById('terminal-command');
+        const terminalOutput = document.getElementById('terminal-output');
+        const terminalDirectoryLabel = document.getElementById('terminal-directory');
+        let terminalBusy = false;
+        let terminalDirectory = '';
+        const terminalHistory = [];
+        let terminalHistoryPosition = 0;
+
+        function setTerminalReady(ready) {
+            terminalCommand.contentEditable = ready ? 'plaintext-only' : 'false';
+            terminalCommand.setAttribute('aria-disabled', String(!ready));
+        }
+
+        function writeTerminal(text) {
+            terminalOutput.append(document.createTextNode(text));
+            terminalScreen.scrollTop = terminalScreen.scrollHeight;
+        }
+
+        terminalScreen.addEventListener('click', event => {
+            if (event.target === terminalScreen || event.target.classList.contains('terminal-chevron')) {
+                terminalCommand.focus();
+            }
+        });
+        terminalCommand.addEventListener('keydown', async event => {
+            if (event.isComposing || terminalBusy || !terminalCommand.isContentEditable) return;
+            if (event.key === 'ArrowUp' || event.key === 'ArrowDown') {
+                event.preventDefault();
+                terminalHistoryPosition = Math.max(0, Math.min(terminalHistory.length,
+                    terminalHistoryPosition + (event.key === 'ArrowUp' ? -1 : 1)));
+                terminalCommand.textContent = terminalHistory[terminalHistoryPosition] ?? '';
+                window.getSelection().collapse(terminalCommand, terminalCommand.childNodes.length);
+                return;
+            }
+            if (event.key !== 'Enter') return;
+            event.preventDefault();
+            const command = terminalCommand.innerText;
+            if (!command.trim()) return;
+            const folder = visits[position];
+            terminalHistory.push(command);
+            terminalHistoryPosition = terminalHistory.length;
+            terminalCommand.textContent = '';
+            if (/^(clear|cls)$/i.test(command.trim())) {
+                terminalOutput.replaceChildren();
+                return;
+            }
+            terminalBusy = true;
+            setTerminalReady(false);
+            writeTerminal((terminalDirectory || rootPath + folder) + '> ' + command + '\n');
+            const lines = document.createTextNode('');
+            const currentLine = document.createTextNode('');
+            terminalOutput.append(lines, currentLine);
+            let overwrite = false;
+            function displayChunk(text) {
+                for (const part of text.split(/(\r\n|\r|\n)/)) {
+                    if (part === '\r') {
+                        overwrite = true;
+                    } else if (part === '\n' || part === '\r\n') {
+                        lines.appendData(currentLine.data + '\n');
+                        currentLine.data = '';
+                        overwrite = false;
+                    } else if (part) {
+                        if (overwrite) currentLine.data = '';
+                        currentLine.appendData(part);
+                        overwrite = false;
+                    }
+                }
+                terminalScreen.scrollTop = terminalScreen.scrollHeight;
+            }
+            try {
+                const response = await fetch('ide.php?terminal=1', {
+                    method: 'POST',
+                    body: new URLSearchParams({ csrf, folder, command, cwd: terminalDirectory })
+                });
+                if (response.status === 401) return window.location.replace('ide.php');
+                if (!response.ok || !response.body) throw new Error();
+
+                const reader = response.body.getReader();
+                const eventDecoder = new TextDecoder();
+                const outputDecoders = { stdout: new TextDecoder(), stderr: new TextDecoder() };
+                let pending = '';
+                let result;
+                while (true) {
+                    const { value, done } = await reader.read();
+                    pending += eventDecoder.decode(value, { stream: !done });
+                    const events = pending.split('\n');
+                    pending = events.pop();
+                    for (const event of events) {
+                        if (!event) continue;
+                        const message = JSON.parse(event);
+                        if (message.error) throw new Error();
+                        if (message.cwd) {
+                            terminalDirectory = message.cwd;
+                            terminalDirectoryLabel.textContent = terminalDirectory;
+                        }
+                        if (message.channel) {
+                            const bytes = Uint8Array.from(atob(message.data), char => char.charCodeAt(0));
+                            displayChunk(outputDecoders[message.channel].decode(bytes, { stream: true }));
+                        }
+                        if ('code' in message) result = message;
+                    }
+                    if (done) break;
+                }
+                for (const decoder of Object.values(outputDecoders)) displayChunk(decoder.decode());
+                if (currentLine.data) writeTerminal('\n');
+                if (!result) throw new Error();
+                if (result.truncated) writeTerminal('Çıxış 128 KB həddində kəsildi.\n');
+                writeTerminal(result.timeout ? 'Vaxt həddi bitdi.\n\n' : 'Çıxış kodu: ' + result.code + '\n\n');
+            } catch {
+                writeTerminal('Komandanı icra etmək mümkün olmadı.\n\n');
+            } finally {
+                terminalBusy = false;
+                setTerminalReady(true);
+                if (document.activeElement === document.body || terminalScreen.contains(document.activeElement)) {
+                    terminalCommand.focus();
+                }
+            }
+        });
         const uploadButton = document.getElementById('upload-file');
         const uploadInput = document.getElementById('upload-input');
         const uploadStatus = document.getElementById('upload-status');
@@ -715,13 +971,25 @@ if (isset($_GET['folder'])) {
                 body.set('csrf', csrf);
                 body.set('folder', folder);
                 body.set('upload', file);
-                const response = await fetch('ide.php?upload=1', { method: 'POST', body });
-                if (response.status === 401) return window.location.replace('ide.php');
-                if (response.status === 409) {
+                const status = await new Promise((resolve, reject) => {
+                    const request = new XMLHttpRequest();
+                    request.open('POST', 'ide.php?upload=1');
+                    request.upload.addEventListener('progress', event => {
+                        if (event.lengthComputable) {
+                            uploadStatus.textContent = 'Fayl yüklənir… ' + Math.round(event.loaded * 100 / event.total) + '%';
+                        }
+                    });
+                    request.addEventListener('load', () => resolve(request.status));
+                    request.addEventListener('error', reject);
+                    request.addEventListener('abort', reject);
+                    request.send(body);
+                });
+                if (status === 401) return window.location.replace('ide.php');
+                if (status === 409) {
                     uploadStatus.textContent = 'Bu adda fayl və ya qovluq artıq var.';
                     return;
                 }
-                if (!response.ok) throw new Error();
+                if (status < 200 || status >= 300) throw new Error();
                 uploadStatus.textContent = '“' + file.name + '” yükləndi.';
                 if (visits[position] === folder) await showFolder(folder);
             } catch {
@@ -1085,6 +1353,8 @@ if (isset($_GET['folder'])) {
                 up.disabled = path === '';
                 if (uploadStatus.hidden) uploadButton.disabled = false;
                 downloadButton.disabled = false;
+                if (!terminalBusy) setTerminalReady(true);
+                if (!terminalDirectory) terminalDirectoryLabel.textContent = rootPath + path;
             } catch {
                 if (currentRequest !== request) return;
                 folderError.textContent = 'Qovluğu açmaq mümkün olmadı.';
